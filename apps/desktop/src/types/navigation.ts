@@ -1,0 +1,17 @@
+export type IconName =
+  | 'dashboard'
+  | 'input'
+  | 'sticks'
+  | 'triggers'
+  | 'vibration'
+  | 'polling'
+  | 'raw'
+  | 'settings'
+  | 'menu'
+  | 'theme'
+  | 'device'
+  | 'arrow'
+  | 'info'
+  | 'check'
+  | 'shield'
+

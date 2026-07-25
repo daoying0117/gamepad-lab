@@ -1,0 +1,17 @@
+{
+  "name": "gamepad-lab",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@10.13.1",
+  "scripts": {
+    "dev": "pnpm --dir apps/desktop dev",
+    "build": "pnpm --dir apps/desktop build",
+    "typecheck": "pnpm --dir apps/desktop typecheck",
+    "test": "pnpm --dir apps/desktop test",
+    "tauri": "pnpm --dir apps/desktop tauri"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
+

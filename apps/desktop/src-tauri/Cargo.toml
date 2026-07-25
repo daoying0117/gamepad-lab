@@ -1,0 +1,27 @@
+[package]
+name = "gamepad-lab"
+version = "0.1.0"
+description = "Windows controller diagnostics"
+authors = ["Gamepad Lab contributors"]
+edition = "2021"
+rust-version = "1.77.2"
+
+[lib]
+name = "gamepad_lab_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+# Tauri CLI enables this feature for production builds so the WebView loads
+# the embedded frontend instead of the Vite development URL.
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

@@ -1,0 +1,11 @@
+node_modules/
+dist/
+target/
+.vite/
+.idea/
+.vscode/
+*.log
+apps/desktop/src-tauri/gen/
+native/gameinput-bridge/build/
+native/gameinput-bridge/build-diagnose/
+native/gameinput-bridge/install/
