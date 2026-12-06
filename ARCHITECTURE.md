@@ -53,12 +53,11 @@ Microsoft GameInput / Windows HID API
 
 ## C++ GameInput Bridge
 
-`native/gameinput-bridge` 使用 Microsoft.GameInput NuGet 的 v2 头文件和 x64
+`native/gameinput-bridge` 使用 Microsoft.GameInput 3.4.265 NuGet 的 v3 头文件和 x64
 导入库构建。公开头文件只包含定宽整数、布尔值、固定容量 UTF-8 字符数组和
 Bridge 句柄，不暴露 C++ 类或 COM 指针。
 
-设备连接回调完成原子初始枚举，并为每次连接分配单调句柄。Reading 回调接收实时
-状态，读取线程同时通过 `GetNextReading` 消费可用历史状态作为兜底，写入 8,192 条
+设备连接回调完成原子初始枚举，并为每次连接分配单调句柄。Reading 回调唤醒读取线程，线程通过 `GetNextReading` 消费可用历史状态，写入 8,192 条
 有界环形缓冲；Rust 每次按批
 读取并向 UI 提供最新状态。设备断开时记录从注册表移除，旧句柄失效，并执行全零震动。公开 API
 使用进程级生命周期锁串行初始化/关闭，设备与命令各有独立同步边界。
@@ -79,4 +78,17 @@ Rust 管理，不能依赖页面计时。
 ## 阶段边界
 
 阶段 5 已完成真实设备枚举、选择、批量样本读取、UI 快照和四路震动安全调度。
-摇杆专项分析、报告间隔、Raw HID 和导出仍未完成，因此对应功能保持关闭。
+摇杆轨迹与原生回报率测试已开放；扳机专项分析、原始数据检查及导出仍保持关闭。
+
+## 回报率数据流
+
+Windows HID 重叠读取（QPC 时间戳）与 GameInput Reading 时间戳各自原生计数
+→ 取最近 1 秒内报告数较多的计数器 → 按 Report ID 分流的滚动统计
+→ Pinia 摘要 → Vue 回报率页 / 输入页。
+
+选中手柄后自动开始原生采集。手柄的 HID 输入集合按设备容器 ID 查找：GameInput 用 USB
+路径标识 XInput 手柄，不能直接当作 HID 路径打开。没有可读取的 HID 集合时（例如蓝牙
+Xbox 手柄），回报率来自 GameInput Reading 计数；GameInput 只在状态变化时产生 Reading，
+因此这类手柄需要在输入过程中测量。采集不依赖 UI 查询次数或屏幕刷新率。
+摘要按 Report ID 分流，输出最活跃报告流的接收率与间隔。统计定义、限制及
+验收方法见 [回报率测试说明](./docs/REPORT_RATE_TESTING.md)。

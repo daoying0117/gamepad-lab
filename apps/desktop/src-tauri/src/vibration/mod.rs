@@ -295,7 +295,10 @@ mod tests {
     use crate::{
         controller::{ControllerBackend, ControllerBackendStatus},
         error::AppError,
-        models::{ControllerDeviceInfo, ControllerSample, InputBackendKind, RumbleCommand},
+        models::{
+            ControllerDeviceInfo, ControllerSample, InputBackendKind, InputReportMetrics,
+            RumbleCommand,
+        },
         vibration::{RumbleScheduler, LIVE_WATCHDOG_MS},
     };
 
@@ -324,6 +327,22 @@ mod tests {
             _max_samples: usize,
         ) -> Result<Vec<ControllerSample>, AppError> {
             Ok(Vec::new())
+        }
+
+        fn current_timestamp_ns(&self) -> Result<u64, AppError> {
+            Ok(0)
+        }
+
+        fn input_report_metrics(&self, _device_id: &str) -> Result<InputReportMetrics, AppError> {
+            Ok(InputReportMetrics::default())
+        }
+
+        fn start_input_report_monitor(&self, _device_id: &str) -> Result<(), AppError> {
+            Ok(())
+        }
+
+        fn stop_input_report_monitor(&self, _device_id: &str) -> Result<(), AppError> {
+            Ok(())
         }
 
         fn set_rumble(&self, device_id: &str, command: RumbleCommand) -> Result<(), AppError> {

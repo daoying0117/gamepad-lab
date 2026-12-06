@@ -991,15 +991,13 @@
   transition:
     border-color 90ms ease,
     background 90ms ease,
-    color 90ms ease,
-    transform 90ms ease;
+    color 90ms ease;
 }
 
 .button-state--active {
   border-color: var(--accent);
   background: var(--accent);
   color: #ffffff;
-  transform: translateY(-1px);
 }
 
 .axis-readouts {

@@ -22,7 +22,7 @@ extern "C" {
 #define GIB_NOEXCEPT
 #endif
 
-#define GIB_ABI_VERSION 1u
+#define GIB_ABI_VERSION 4u
 #define GIB_DEVICE_ID_CAPACITY 65u
 #define GIB_DISPLAY_NAME_CAPACITY 256u
 #define GIB_INTERFACE_PATH_CAPACITY 512u
@@ -114,6 +114,35 @@ typedef struct GibControllerState {
     float right_trigger;
 } GibControllerState;
 
+typedef enum GibInputReportSource {
+    GibInputReportUnavailable = 0,
+    GibInputReportWindowsHid = 1,
+    GibInputReportGameInputRaw = 2
+} GibInputReportSource;
+
+// Host-visible input-report telemetry comes from two native counters. Windows
+// HID delivers every input report of the controller's HID collection. GameInput
+// delivers one reading per report that changed the controller state, which
+// also covers XInput and GIP controllers. Values are summarized in native code
+// so even an 8 kHz device never causes per-report IPC or browser allocations.
+typedef struct GibInputReportMetrics {
+    uint32_t struct_size;
+    GibInputReportSource source;
+    uint32_t available;
+    uint32_t active;
+    uint64_t total_report_count;
+    uint32_t window_report_count;
+    uint32_t read_error_count;
+    // Last second, busiest individual Report ID, (count - 1) / elapsed time,
+    // taken from the counter that observed the most reports.
+    // Zero until 250 ms warmup, after 250 ms silence, or when inactive.
+    double report_rate_hz;
+    // Mean host receipt interval, not USB polling or end-to-end latency.
+    double sample_interval_ms;
+    double packet_latency_ms;
+    double jitter_ms;
+} GibInputReportMetrics;
+
 GIB_EXPORT uint32_t GIB_CALL gib_get_abi_version(void) GIB_NOEXCEPT;
 GIB_EXPORT uint32_t GIB_CALL gib_get_device_info_size(void) GIB_NOEXCEPT;
 
@@ -122,6 +151,11 @@ GIB_EXPORT void GIB_CALL gib_shutdown(void) GIB_NOEXCEPT;
 GIB_EXPORT bool GIB_CALL gib_is_initialized(void) GIB_NOEXCEPT;
 
 GIB_EXPORT uint32_t GIB_CALL gib_get_device_count(void) GIB_NOEXCEPT;
+
+// Returns the current GameInput clock converted to nanoseconds. Reading
+// timestamps use this same monotonic clock, so their age can be measured
+// without mixing browser, system-wall, or GameInput clock domains.
+GIB_EXPORT uint64_t GIB_CALL gib_get_current_timestamp_ns(void) GIB_NOEXCEPT;
 
 // `output` must point to a GibDeviceInfo and `output_size` must be at least
 // gib_get_device_info_size(). The void pointer preserves the versioned C ABI.
@@ -138,6 +172,19 @@ GIB_EXPORT uint32_t GIB_CALL gib_read_states(
     GibDeviceHandle device,
     GibControllerState* output,
     uint32_t capacity) GIB_NOEXCEPT;
+
+GIB_EXPORT bool GIB_CALL gib_get_input_report_metrics(
+    GibDeviceHandle device,
+    GibInputReportMetrics* output) GIB_NOEXCEPT;
+
+// Explicitly opt a device into native input-report measurement. The device's
+// HID collection is read when it exposes one, and its GameInput readings are
+// counted either way. Starting one device stops any other active monitor;
+// stop is best-effort and idempotent.
+GIB_EXPORT bool GIB_CALL gib_start_input_report_monitor(
+    GibDeviceHandle device) GIB_NOEXCEPT;
+GIB_EXPORT void GIB_CALL gib_stop_input_report_monitor(
+    GibDeviceHandle device) GIB_NOEXCEPT;
 
 GIB_EXPORT bool GIB_CALL gib_set_rumble(
     GibDeviceHandle device,
@@ -158,4 +205,3 @@ GIB_EXPORT const char* GIB_CALL gib_get_last_error(void) GIB_NOEXCEPT;
 #endif
 
 #undef GIB_NOEXCEPT
-

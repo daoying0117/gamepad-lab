@@ -23,11 +23,11 @@ export const workbenchFeatures = [
   {
     id: 'sticks',
     title: '摇杆分析',
-    description: '真实采样与分析算法尚未完成',
+    description: '双摇杆真实轨迹、标准外圈、缩放检查与散点/连线视图',
     route: '/sticks',
     icon: 'sticks',
     stage: '阶段 6',
-    enabled: false,
+    enabled: true,
   },
   {
     id: 'triggers',
@@ -41,7 +41,7 @@ export const workbenchFeatures = [
   {
     id: 'vibration',
     title: '震动测试',
-    description: '独立测试四路马达、真实扳机深度跟随与四种场景震动',
+    description: '支持手柄导航的四路马达、扳机深度跟随与场景震动测试',
     route: '/vibration',
     icon: 'vibration',
     stage: '阶段 5',
@@ -49,12 +49,12 @@ export const workbenchFeatures = [
   },
   {
     id: 'polling',
-    title: '报告间隔',
-    description: '真实样本统计与测试流程尚未完成',
+    title: '回报率测试',
+    description: '250–8000 Hz 原生 HID 回报率、平均间隔与主机接收抖动',
     route: '/polling',
     icon: 'polling',
     stage: '阶段 7',
-    enabled: false,
+    enabled: true,
   },
   {
     id: 'raw',

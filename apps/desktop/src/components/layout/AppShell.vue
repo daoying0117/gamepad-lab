@@ -108,7 +108,7 @@ function handleDeviceSelection(event: Event): void {
           <strong>Microsoft GameInput</strong>
           <p>{{ backendStatus.message }}</p>
         </div>
-        <span class="version">Gamepad Lab · v0.1.0</span>
+        <span class="version">Gamepad Lab · v0.1.1</span>
       </div>
     </aside>
 

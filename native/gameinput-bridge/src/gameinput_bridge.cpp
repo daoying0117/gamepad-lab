@@ -119,6 +119,20 @@ std::uint32_t GIB_CALL gib_get_device_count() noexcept {
     }
 }
 
+std::uint64_t GIB_CALL gib_get_current_timestamp_ns() noexcept {
+    try {
+        std::lock_guard lock(api_mutex);
+        BridgeManager* bridge = require_manager();
+        return bridge == nullptr ? 0 : bridge->current_timestamp_ns();
+    } catch (const std::exception& exception) {
+        set_exception_error("gib_get_current_timestamp_ns", exception);
+        return 0;
+    } catch (...) {
+        set_unknown_error("gib_get_current_timestamp_ns");
+        return 0;
+    }
+}
+
 bool GIB_CALL gib_get_device_info(
     std::uint32_t index,
     void* output,
@@ -195,6 +209,59 @@ std::uint32_t GIB_CALL gib_read_states(
     } catch (...) {
         set_unknown_error("gib_read_states");
         return 0;
+    }
+}
+
+bool GIB_CALL gib_get_input_report_metrics(
+    GibDeviceHandle device,
+    GibInputReportMetrics* output) noexcept {
+    try {
+        if (output == nullptr) {
+            gamepad_lab::native::set_last_error(
+                "Input report metrics output pointer is null");
+            return false;
+        }
+
+        std::lock_guard lock(api_mutex);
+        BridgeManager* bridge = require_manager();
+        return bridge != nullptr &&
+               bridge->get_input_report_metrics(device, *output);
+    } catch (const std::exception& exception) {
+        set_exception_error("gib_get_input_report_metrics", exception);
+        return false;
+    } catch (...) {
+        set_unknown_error("gib_get_input_report_metrics");
+        return false;
+    }
+}
+
+bool GIB_CALL gib_start_input_report_monitor(GibDeviceHandle device) noexcept {
+    try {
+        std::lock_guard lock(api_mutex);
+        BridgeManager* bridge = require_manager();
+        return bridge != nullptr && bridge->start_input_report_monitor(device);
+    } catch (const std::exception& exception) {
+        set_exception_error("gib_start_input_report_monitor", exception);
+        return false;
+    } catch (...) {
+        set_unknown_error("gib_start_input_report_monitor");
+        return false;
+    }
+}
+
+void GIB_CALL gib_stop_input_report_monitor(GibDeviceHandle device) noexcept {
+    try {
+        std::lock_guard lock(api_mutex);
+        BridgeManager* bridge = require_manager();
+        if (bridge != nullptr) {
+            bridge->stop_input_report_monitor(device);
+        } else {
+            gamepad_lab::native::clear_last_error();
+        }
+    } catch (const std::exception& exception) {
+        set_exception_error("gib_stop_input_report_monitor", exception);
+    } catch (...) {
+        set_unknown_error("gib_stop_input_report_monitor");
     }
 }
 

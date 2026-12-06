@@ -2,10 +2,16 @@ import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 
 import { controllerService } from '@/services/controllerService'
+import {
+  emptyInputReportMetrics,
+  InputReportMetricsAccumulator,
+} from '@/services/inputReportMetrics'
 import type {
   BackendStatus,
   ControllerDeviceInfo,
   ControllerStateSnapshot,
+  InputReportMetrics,
+  StickSample,
 } from '@/types/controller'
 
 const initialBackendStatus: BackendStatus = {
@@ -15,7 +21,9 @@ const initialBackendStatus: BackendStatus = {
   message: '正在初始化 Microsoft GameInput 原生后端',
 }
 
-const snapshotIntervalMs = 1000 / 60
+// IPC and Vue rendering stay near 60 FPS, while every native Reading accumulated
+// since the previous drain is transferred in one batch (including 8 kHz input).
+const inputBatchDrainIntervalMs = 1000 / 60
 const discoveryIntervalMs = 1000
 
 function getErrorMessage(error: unknown): string {
@@ -35,14 +43,24 @@ export const useControllerStore = defineStore('controller', () => {
   const devices = ref<ControllerDeviceInfo[]>([])
   const selectedDeviceId = ref<string | null>(null)
   const latestSnapshot = ref<ControllerStateSnapshot | null>(null)
+  const latestStickSamples = ref<StickSample[]>([])
+  const inputReportMetrics = ref<InputReportMetrics>(emptyInputReportMetrics())
+  const stateUpdateMetrics = ref<InputReportMetrics>(
+    emptyInputReportMetrics('gameInputState'),
+  )
   const backendStatus = ref<BackendStatus>({ ...initialBackendStatus })
   const loading = ref(false)
   const errorMessage = ref<string | null>(null)
   const monitorActive = ref(false)
+  const nativeHidActive = ref(false)
+  const nativeHidStarting = ref(false)
+  const nativeHidError = ref<string | null>(null)
   let monitorHandle: number | null = null
   let discoveryHandle: number | null = null
   let snapshotRequestInFlight = false
+  let monitorGeneration = 0
   let discoveryRequestInFlight = false
+  const stateUpdateMetricsAccumulator = new InputReportMetricsAccumulator()
 
   const selectedDevice = computed(
     () => devices.value.find((device) => device.deviceId === selectedDeviceId.value) ?? null,
@@ -58,16 +76,30 @@ export const useControllerStore = defineStore('controller', () => {
     ) {
       selectedDeviceId.value = null
       latestSnapshot.value = null
+      latestStickSamples.value = []
+      inputReportMetrics.value = emptyInputReportMetrics()
+      stateUpdateMetrics.value = stateUpdateMetricsAccumulator.reset()
+      nativeHidActive.value = false
+      nativeHidError.value = null
       stopMonitoring()
     }
   }
 
   function setSelectedDevice(deviceId: string | null): void {
+    const selectionChanged = selectedDeviceId.value !== deviceId
+    monitorGeneration += 1
     selectedDeviceId.value =
       deviceId !== null && devices.value.some((device) => device.deviceId === deviceId)
         ? deviceId
         : null
     latestSnapshot.value = null
+    latestStickSamples.value = []
+    inputReportMetrics.value = emptyInputReportMetrics()
+    stateUpdateMetrics.value = stateUpdateMetricsAccumulator.reset()
+    if (selectionChanged) {
+      nativeHidActive.value = false
+      nativeHidError.value = null
+    }
   }
 
   function setBackendStatus(status: BackendStatus): void {
@@ -80,21 +112,48 @@ export const useControllerStore = defineStore('controller', () => {
     }
 
     snapshotRequestInFlight = true
+    const generation = monitorGeneration
     try {
-      const snapshot = await controllerService.getControllerSnapshot()
-      if (snapshot.deviceId === selectedDeviceId.value) {
-        latestSnapshot.value = snapshot
+      const batch = await controllerService.getControllerSnapshotBatch()
+      if (
+        monitorActive.value &&
+        generation === monitorGeneration &&
+        batch.deviceId === selectedDeviceId.value
+      ) {
+        const rawMetrics = nativeHidActive.value
+          ? batch.inputReportMetrics
+          : emptyInputReportMetrics()
+        inputReportMetrics.value = rawMetrics
+        stateUpdateMetrics.value = stateUpdateMetricsAccumulator.pushBatch(
+          batch.stickSamples,
+          batch.capturedAtNs,
+        )
+        // HID telemetry must also advance when GameInput has no new state.
+        if (batch.latest !== null) {
+          latestSnapshot.value = {
+            ...batch.latest,
+            sampleRate: rawMetrics.reportRateHz ?? undefined,
+          }
+        }
+        if (batch.stickSamples.length > 0) {
+          latestStickSamples.value = batch.stickSamples
+        }
         errorMessage.value = null
       }
     } catch (error: unknown) {
-      errorMessage.value = getErrorMessage(error)
+      if (monitorActive.value && generation === monitorGeneration) {
+        inputReportMetrics.value = emptyInputReportMetrics()
+        errorMessage.value = getErrorMessage(error)
+      }
     } finally {
       snapshotRequestInFlight = false
     }
   }
 
   function stopMonitoring(): void {
+    monitorGeneration += 1
     monitorActive.value = false
+    inputReportMetrics.value = emptyInputReportMetrics()
     if (monitorHandle !== null) {
       window.clearInterval(monitorHandle)
       monitorHandle = null
@@ -111,7 +170,43 @@ export const useControllerStore = defineStore('controller', () => {
     void refreshSnapshot()
     monitorHandle = window.setInterval(() => {
       void refreshSnapshot()
-    }, snapshotIntervalMs)
+    }, inputBatchDrainIntervalMs)
+  }
+
+  async function startNativeHid(): Promise<void> {
+    if (
+      selectedDevice.value === null ||
+      nativeHidStarting.value ||
+      nativeHidActive.value
+    ) {
+      return
+    }
+    nativeHidStarting.value = true
+    nativeHidError.value = null
+    try {
+      await controllerService.startNativeReportMonitor()
+      nativeHidActive.value = true
+      // The first snapshot reports whether the device is measured from its
+      // HID reports or from GameInput readings.
+      inputReportMetrics.value = emptyInputReportMetrics()
+    } catch (error: unknown) {
+      nativeHidActive.value = false
+      nativeHidError.value = getErrorMessage(error)
+    } finally {
+      nativeHidStarting.value = false
+    }
+  }
+
+  async function stopNativeHid(): Promise<void> {
+    if (!nativeHidActive.value) return
+    try {
+      await controllerService.stopNativeReportMonitor()
+    } catch (error: unknown) {
+      nativeHidError.value = getErrorMessage(error)
+    } finally {
+      nativeHidActive.value = false
+      inputReportMetrics.value = emptyInputReportMetrics()
+    }
   }
 
   async function selectDevice(deviceId: string | null): Promise<void> {
@@ -123,6 +218,7 @@ export const useControllerStore = defineStore('controller', () => {
       setSelectedDevice(selected?.deviceId ?? null)
       if (selected !== null) {
         startMonitoring()
+        void startNativeHid()
       } else {
         stopMonitoring()
       }
@@ -201,6 +297,7 @@ export const useControllerStore = defineStore('controller', () => {
   function dispose(): void {
     stopMonitoring()
     stopDiscovery()
+    void stopNativeHid()
   }
 
   return {
@@ -208,10 +305,16 @@ export const useControllerStore = defineStore('controller', () => {
     selectedDeviceId,
     selectedDevice,
     latestSnapshot,
+    latestStickSamples,
+    inputReportMetrics,
+    stateUpdateMetrics,
     backendStatus,
     loading,
     errorMessage,
     monitorActive,
+    nativeHidActive,
+    nativeHidStarting,
+    nativeHidError,
     isConnected,
     replaceDevices,
     setSelectedDevice,
@@ -222,6 +325,8 @@ export const useControllerStore = defineStore('controller', () => {
     refreshSnapshot,
     startMonitoring,
     stopMonitoring,
+    startNativeHid,
+    stopNativeHid,
     startDiscovery,
     stopDiscovery,
     dispose,

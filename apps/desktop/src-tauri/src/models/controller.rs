@@ -46,6 +46,30 @@ pub enum InputBackendKind {
     Unknown,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum InputReportSource {
+    WindowsHid,
+    GameInputRaw,
+    #[default]
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct InputReportMetrics {
+    pub source: InputReportSource,
+    pub available: bool,
+    pub active: bool,
+    pub total_report_count: u64,
+    pub window_sample_count: u32,
+    pub read_error_count: u32,
+    pub report_rate_hz: Option<f64>,
+    pub sample_interval_ms: Option<f64>,
+    pub packet_latency_ms: Option<f64>,
+    pub jitter_ms: Option<f64>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ControllerCapabilities {
@@ -116,6 +140,43 @@ pub struct ControllerStateSnapshot {
     pub sample_rate: Option<f32>,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct StickSample {
+    pub sequence: u64,
+    pub timestamp_ns: u64,
+    pub left_stick: AxisPoint,
+    pub right_stick: AxisPoint,
+}
+
+impl StickSample {
+    #[must_use]
+    pub fn from_sample(sample: ControllerSample) -> Self {
+        Self {
+            sequence: sample.sequence,
+            timestamp_ns: sample.timestamp_ns,
+            left_stick: AxisPoint {
+                x: sample.left_stick_x,
+                y: sample.left_stick_y,
+            },
+            right_stick: AxisPoint {
+                x: sample.right_stick_x,
+                y: sample.right_stick_y,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ControllerSnapshotBatch {
+    pub device_id: String,
+    pub latest: Option<ControllerStateSnapshot>,
+    pub stick_samples: Vec<StickSample>,
+    pub captured_at_ns: u64,
+    pub input_report_metrics: InputReportMetrics,
+}
+
 impl ControllerStateSnapshot {
     #[must_use]
     pub fn from_sample(device_id: String, sample: ControllerSample) -> Self {
@@ -165,7 +226,7 @@ impl ControllerStateSnapshot {
 
 #[cfg(test)]
 mod tests {
-    use super::{button_mask, ControllerSample, ControllerStateSnapshot, DpadState};
+    use super::{button_mask, ControllerSample, ControllerStateSnapshot, DpadState, StickSample};
 
     #[test]
     fn snapshot_expands_the_button_mask_without_losing_axes() {
@@ -193,5 +254,25 @@ mod tests {
         assert!(snapshot.dpad.up);
         assert_eq!(snapshot.left_stick.x, 0.25);
         assert_eq!(snapshot.right_trigger, 0.8);
+    }
+
+    #[test]
+    fn compact_stick_sample_preserves_sequence_timestamp_and_both_axes() {
+        let source = ControllerSample {
+            sequence: 19,
+            timestamp_ns: 1_234,
+            left_stick_x: -0.75,
+            left_stick_y: 0.5,
+            right_stick_x: 0.25,
+            right_stick_y: -1.0,
+            ..ControllerSample::default()
+        };
+
+        let sample = StickSample::from_sample(source);
+
+        assert_eq!(sample.sequence, 19);
+        assert_eq!(sample.timestamp_ns, 1_234);
+        assert_eq!(sample.left_stick.x, -0.75);
+        assert_eq!(sample.right_stick.y, -1.0);
     }
 }

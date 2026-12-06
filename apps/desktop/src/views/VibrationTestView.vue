@@ -13,11 +13,16 @@ import {
 } from '@/config/rumbleScenes'
 import { controllerService } from '@/services/controllerService'
 import { useControllerStore } from '@/stores/controller'
-import type { ControllerCapabilities, RumbleCommand } from '@/types/controller'
+import type {
+  ControllerCapabilities,
+  ControllerStateSnapshot,
+  RumbleCommand,
+} from '@/types/controller'
 
 type RumbleChannel = 'lowFrequency' | 'highFrequency' | 'leftTrigger' | 'rightTrigger'
 type FollowSource = 'left' | 'right' | 'both'
 type FollowTarget = 'grip' | 'trigger'
+type NavigationDirection = 'up' | 'down' | 'left' | 'right'
 
 interface ChannelDefinition {
   key: RumbleChannel
@@ -76,6 +81,7 @@ const {
   errorMessage: inputErrorMessage,
 } = storeToRefs(controllerStore)
 
+const vibrationPage = ref<HTMLElement | null>(null)
 const strengths = ref<Record<RumbleChannel, number>>({
   lowFrequency: 35,
   highFrequency: 35,
@@ -97,13 +103,23 @@ const followOutputActive = ref(false)
 const sceneStrength = ref(75)
 const scenePlayingId = ref<RumbleSceneId | null>(null)
 const sceneStepIndex = ref(0)
+const gamepadFocusedControl = ref<HTMLElement | null>(null)
+const gamepadFocusedLabel = ref('移动方向键或左摇杆开始选择')
 let activeTimer: number | null = null
 let followTimer: number | null = null
 let sceneTimer: number | null = null
 let sceneWaitResolver: ((completed: boolean) => void) | null = null
 let interactionGeneration = 0
+let lastNavigationDirection: NavigationDirection | null = null
+let navigationRepeatAt = 0
+let previousConfirmPressed = false
+let previousCancelPressed = false
+let previousDecreasePressed = false
+let previousIncreasePressed = false
 const followUpdateIntervalMs = 50
 const sceneStepSafetyPaddingMs = 80
+const navigationInitialRepeatMs = 380
+const navigationRepeatMs = 145
 
 const hasDevice = computed(() => selectedDevice.value !== null)
 const supportedChannelCount = computed(
@@ -167,6 +183,13 @@ const sceneProgress = computed(() => {
   const stepCount = activeScene.value?.steps.length ?? 0
   return stepCount === 0 ? 0 : Math.round((sceneStepIndex.value / stepCount) * 100)
 })
+const sceneControlsDisabled = computed(
+  () =>
+    supportedChannelCount.value === 0 ||
+    busy.value ||
+    active.value ||
+    followEnabled.value,
+)
 
 function channelSupported(channel: ChannelDefinition): boolean {
   return selectedDevice.value?.capabilities[channel.capability] ?? false
@@ -186,6 +209,274 @@ function getErrorMessage(error: unknown): string {
     return error.message
   }
   return error instanceof Error ? error.message : '震动命令执行失败'
+}
+
+function isGamepadControl(element: Element): element is HTMLElement {
+  if (!(element instanceof HTMLElement)) {
+    return false
+  }
+  if (
+    !element.matches('[data-gamepad-control], button, input[type="range"], select') ||
+    element.hasAttribute('data-gamepad-skip') ||
+    element.getAttribute('aria-disabled') === 'true' ||
+    element.getAttribute('aria-hidden') === 'true'
+  ) {
+    return false
+  }
+  return !(
+    (element instanceof HTMLButtonElement ||
+      element instanceof HTMLInputElement ||
+      element instanceof HTMLSelectElement) &&
+    element.disabled
+  )
+}
+
+function availableGamepadControls(): HTMLElement[] {
+  const page = vibrationPage.value
+  if (page === null) {
+    return []
+  }
+  return Array.from(
+    page.querySelectorAll(
+      '[data-gamepad-control], button, input[type="range"], select',
+    ),
+  ).filter(isGamepadControl)
+}
+
+function describeGamepadControl(element: HTMLElement): string {
+  const ariaLabel = element.getAttribute('aria-label')
+  if (ariaLabel !== null && ariaLabel.trim() !== '') {
+    return ariaLabel.trim()
+  }
+  if (element instanceof HTMLButtonElement) {
+    return element.textContent?.trim().replace(/\s+/g, ' ') || '操作按钮'
+  }
+
+  const closestLabel = element.closest('label')
+  const labelText = closestLabel?.textContent?.trim().replace(/\s+/g, ' ')
+  if (labelText !== undefined && labelText !== '') {
+    return labelText
+  }
+  return element instanceof HTMLSelectElement ? '选择时长' : '调整强度'
+}
+
+function setGamepadFocus(element: HTMLElement, scrollIntoView = true): void {
+  gamepadFocusedControl.value?.classList.remove('gamepad-focus')
+  gamepadFocusedControl.value = element
+  gamepadFocusedLabel.value = describeGamepadControl(element)
+  element.classList.add('gamepad-focus')
+  if (document.activeElement !== element) {
+    element.focus({ preventScroll: true })
+  }
+  if (scrollIntoView && typeof element.scrollIntoView === 'function') {
+    element.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' })
+  }
+}
+
+function clearGamepadFocus(): void {
+  gamepadFocusedControl.value?.classList.remove('gamepad-focus')
+  gamepadFocusedControl.value = null
+  gamepadFocusedLabel.value = '移动方向键或左摇杆开始选择'
+}
+
+function focusFirstGamepadControl(): void {
+  const firstControl = availableGamepadControls()[0]
+  if (firstControl !== undefined) {
+    setGamepadFocus(firstControl)
+  }
+}
+
+function handleControlFocus(event: FocusEvent): void {
+  const target = event.target
+  if (target instanceof Element && isGamepadControl(target)) {
+    setGamepadFocus(target, false)
+  }
+}
+
+function controlCenter(element: HTMLElement): { x: number; y: number } {
+  const rect = element.getBoundingClientRect()
+  return {
+    x: rect.left + rect.width / 2,
+    y: rect.top + rect.height / 2,
+  }
+}
+
+function moveGamepadFocus(direction: NavigationDirection): void {
+  const controls = availableGamepadControls()
+  if (controls.length === 0) {
+    return
+  }
+
+  const current = gamepadFocusedControl.value
+  if (current === null || !controls.includes(current)) {
+    setGamepadFocus(controls[0]!)
+    return
+  }
+
+  const origin = controlCenter(current)
+  const candidates = controls
+    .filter((control) => control !== current)
+    .map((control) => {
+      const center = controlCenter(control)
+      const deltaX = center.x - origin.x
+      const deltaY = center.y - origin.y
+      const primary =
+        direction === 'left'
+          ? -deltaX
+          : direction === 'right'
+            ? deltaX
+            : direction === 'up'
+              ? -deltaY
+              : deltaY
+      const cross = direction === 'left' || direction === 'right' ? Math.abs(deltaY) : Math.abs(deltaX)
+      return { control, center, primary, cross }
+    })
+    .filter((candidate) => candidate.primary > 4)
+    .sort((left, right) => left.primary + left.cross * 0.55 - (right.primary + right.cross * 0.55))
+
+  const nextControl = candidates[0]?.control
+  if (nextControl !== undefined) {
+    setGamepadFocus(nextControl)
+    return
+  }
+
+  const wrapped = [...controls]
+    .filter((control) => control !== current)
+    .sort((left, right) => {
+      const leftCenter = controlCenter(left)
+      const rightCenter = controlCenter(right)
+      if (direction === 'left') {
+        return rightCenter.x - leftCenter.x || Math.abs(leftCenter.y - origin.y) - Math.abs(rightCenter.y - origin.y)
+      }
+      if (direction === 'right') {
+        return leftCenter.x - rightCenter.x || Math.abs(leftCenter.y - origin.y) - Math.abs(rightCenter.y - origin.y)
+      }
+      if (direction === 'up') {
+        return rightCenter.y - leftCenter.y || Math.abs(leftCenter.x - origin.x) - Math.abs(rightCenter.x - origin.x)
+      }
+      return leftCenter.y - rightCenter.y || Math.abs(leftCenter.x - origin.x) - Math.abs(rightCenter.x - origin.x)
+    })[0]
+  if (wrapped !== undefined) {
+    setGamepadFocus(wrapped)
+  }
+}
+
+function adjustFocusedControl(direction: -1 | 1): void {
+  const control = gamepadFocusedControl.value
+  if (control instanceof HTMLInputElement && control.type === 'range' && !control.disabled) {
+    const minimum = Number(control.min || 0)
+    const maximum = Number(control.max || 100)
+    const declaredStep = Number(control.step || 1)
+    const step = Math.max(declaredStep, (maximum - minimum) / 20)
+    const nextValue = Math.max(minimum, Math.min(maximum, Number(control.value) + step * direction))
+    control.value = String(nextValue)
+    control.dispatchEvent(new Event('input', { bubbles: true }))
+    control.dispatchEvent(new Event('change', { bubbles: true }))
+    gamepadFocusedLabel.value = describeGamepadControl(control)
+    return
+  }
+
+  if (control instanceof HTMLSelectElement && !control.disabled) {
+    const nextIndex = Math.max(
+      0,
+      Math.min(control.options.length - 1, control.selectedIndex + direction),
+    )
+    if (nextIndex !== control.selectedIndex) {
+      control.selectedIndex = nextIndex
+      control.dispatchEvent(new Event('change', { bubbles: true }))
+      gamepadFocusedLabel.value = describeGamepadControl(control)
+    }
+  }
+}
+
+function activateFocusedControl(): void {
+  const control = gamepadFocusedControl.value
+  if (control === null || !isGamepadControl(control)) {
+    focusFirstGamepadControl()
+    return
+  }
+  if (control instanceof HTMLButtonElement) {
+    control.click()
+  } else if (control instanceof HTMLSelectElement) {
+    adjustFocusedControl(1)
+  } else if (!(control instanceof HTMLInputElement)) {
+    control.click()
+  }
+}
+
+function snapshotNavigationDirection(
+  snapshot: ControllerStateSnapshot,
+): NavigationDirection | null {
+  if (snapshot.dpad.up) return 'up'
+  if (snapshot.dpad.down) return 'down'
+  if (snapshot.dpad.left) return 'left'
+  if (snapshot.dpad.right) return 'right'
+
+  const x = snapshot.leftStick.x
+  const y = snapshot.leftStick.y
+  if (Math.max(Math.abs(x), Math.abs(y)) < 0.65) {
+    return null
+  }
+  if (Math.abs(x) > Math.abs(y)) {
+    return x < 0 ? 'left' : 'right'
+  }
+  return y < 0 ? 'down' : 'up'
+}
+
+function handleGamepadSnapshot(snapshot: ControllerStateSnapshot | null): void {
+  if (
+    snapshot === null ||
+    selectedDevice.value === null ||
+    selectedDevice.value.simulated ||
+    snapshot.deviceId !== selectedDevice.value.deviceId
+  ) {
+    lastNavigationDirection = null
+    previousConfirmPressed = false
+    previousCancelPressed = false
+    previousDecreasePressed = false
+    previousIncreasePressed = false
+    return
+  }
+
+  const now = Date.now()
+  const direction = snapshotNavigationDirection(snapshot)
+  if (direction !== lastNavigationDirection) {
+    if (direction !== null) {
+      moveGamepadFocus(direction)
+      navigationRepeatAt = now + navigationInitialRepeatMs
+    }
+    lastNavigationDirection = direction
+  } else if (direction !== null && now >= navigationRepeatAt) {
+    moveGamepadFocus(direction)
+    navigationRepeatAt = now + navigationRepeatMs
+  }
+
+  const confirmPressed = snapshot.buttons.a ?? false
+  const cancelPressed = snapshot.buttons.b ?? false
+  const decreasePressed = snapshot.buttons.leftBumper ?? false
+  const increasePressed = snapshot.buttons.rightBumper ?? false
+
+  if (confirmPressed && !previousConfirmPressed) {
+    activateFocusedControl()
+  }
+  if (
+    cancelPressed &&
+    !previousCancelPressed &&
+    (active.value || busy.value || followEnabled.value || followUpdateInFlight.value)
+  ) {
+    void stopTest(false)
+  }
+  if (decreasePressed && !previousDecreasePressed) {
+    adjustFocusedControl(-1)
+  }
+  if (increasePressed && !previousIncreasePressed) {
+    adjustFocusedControl(1)
+  }
+
+  previousConfirmPressed = confirmPressed
+  previousCancelPressed = cancelPressed
+  previousDecreasePressed = decreasePressed
+  previousIncreasePressed = increasePressed
 }
 
 function clearActiveTimer(): void {
@@ -507,6 +798,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener('blur', handleWindowBlur)
   window.removeEventListener('pagehide', handleWindowBlur)
+  clearGamepadFocus()
   if (active.value || busy.value || followEnabled.value || followUpdateInFlight.value) {
     void stopTest(false)
   }
@@ -515,6 +807,9 @@ onBeforeUnmount(() => {
 watch(
   () => selectedDevice.value?.deviceId,
   (deviceId, previousDeviceId) => {
+    if (deviceId !== previousDeviceId) {
+      clearGamepadFocus()
+    }
     if (
       deviceId !== previousDeviceId &&
       (active.value || busy.value || followEnabled.value || followUpdateInFlight.value)
@@ -529,10 +824,12 @@ watch([followSource, followTarget, followScale, followThreshold], () => {
     void syncFollowOutput()
   }
 })
+
+watch(latestSnapshot, handleGamepadSnapshot)
 </script>
 
 <template>
-  <div class="vibration-page">
+  <div ref="vibrationPage" class="vibration-page" @focusin="handleControlFocus">
     <section class="panel vibration-hero">
       <div>
         <div class="vibration-hero__eyebrow">
@@ -589,6 +886,33 @@ watch([followSource, followTarget, followScale, followThreshold], () => {
       <section v-if="errorMessage" class="notice notice--error">
         <NavIcon name="info" :size="18" />
         <p>{{ errorMessage }}</p>
+      </section>
+
+      <section class="panel gamepad-navigation">
+        <div class="gamepad-navigation__status">
+          <span class="gamepad-navigation__icon">
+            <NavIcon name="input" :size="20" />
+          </span>
+          <div>
+            <div class="gamepad-navigation__titleline">
+              <span class="eyebrow">GAMEPAD NAVIGATION</span>
+              <StatusBadge :tone="monitorActive ? 'success' : 'warning'" dot>
+                {{ monitorActive ? '真实输入已启用' : '等待 Input Reading' }}
+              </StatusBadge>
+            </div>
+            <h2>手柄操作</h2>
+            <p class="gamepad-navigation__selection">
+              <span aria-hidden="true">⌖</span>
+              当前选择：<strong>{{ gamepadFocusedLabel }}</strong>
+            </p>
+          </div>
+        </div>
+        <div class="gamepad-navigation__keys">
+          <span><kbd>D-PAD / LS</kbd>选择</span>
+          <span><kbd>A</kbd>确认</span>
+          <span><kbd>LB / RB</kbd>调整</span>
+          <span><kbd>B</kbd>停止</span>
+        </div>
       </section>
 
       <section class="panel follow-panel">
@@ -786,6 +1110,14 @@ watch([followSource, followTarget, followScale, followThreshold], () => {
               `scene-card--${scene.tone}`,
               { 'scene-card--active': scenePlayingId === scene.id },
             ]"
+            data-gamepad-control
+            role="button"
+            :tabindex="sceneControlsDisabled ? -1 : 0"
+            :aria-disabled="sceneControlsDisabled"
+            :aria-label="`播放场景：${scene.title}`"
+            @click="!sceneControlsDisabled && startScene(scene)"
+            @keydown.enter.prevent="!sceneControlsDisabled && startScene(scene)"
+            @keydown.space.prevent="!sceneControlsDisabled && startScene(scene)"
           >
             <div class="scene-card__topline">
               <span>{{ scene.index }}</span>
@@ -813,10 +1145,9 @@ watch([followSource, followTarget, followScale, followThreshold], () => {
             <button
               class="button button--secondary scene-card__button"
               type="button"
-              :disabled="
-                supportedChannelCount === 0 || busy || active || followEnabled
-              "
-              @click="startScene(scene)"
+              data-gamepad-skip
+              :disabled="sceneControlsDisabled"
+              @click.stop="startScene(scene)"
             >
               {{ scenePlayingId === scene.id ? '播放中' : `播放 ${scene.title}` }}
             </button>
@@ -1080,6 +1411,113 @@ watch([followSource, followTarget, followScale, followThreshold], () => {
   margin-top: 4px;
   color: var(--text-secondary);
   font-size: 11px;
+}
+
+.gamepad-navigation {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 17px 20px;
+  border-color: color-mix(in srgb, var(--success) 38%, var(--border-color));
+  background:
+    linear-gradient(110deg, color-mix(in srgb, var(--success-muted) 70%, transparent), transparent 48%),
+    var(--panel-bg);
+}
+
+.gamepad-navigation__status,
+.gamepad-navigation__titleline,
+.gamepad-navigation__keys {
+  display: flex;
+  align-items: center;
+}
+
+.gamepad-navigation__status {
+  min-width: 0;
+  gap: 13px;
+}
+
+.gamepad-navigation__icon {
+  display: grid;
+  width: 42px;
+  height: 42px;
+  flex: 0 0 auto;
+  place-items: center;
+  border: 1px solid color-mix(in srgb, var(--success) 42%, var(--border-color));
+  border-radius: 12px;
+  background: var(--success-muted);
+  color: var(--success);
+}
+
+.gamepad-navigation__titleline {
+  gap: 9px;
+}
+
+.gamepad-navigation h2 {
+  margin-top: 5px;
+  font-size: 17px;
+}
+
+.gamepad-navigation__selection {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 5px;
+  margin-top: 4px;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.gamepad-navigation__selection > span {
+  color: var(--success);
+  font-size: 16px;
+  line-height: 1;
+}
+
+.gamepad-navigation__selection strong {
+  overflow: hidden;
+  color: var(--text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gamepad-navigation__keys {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 7px;
+}
+
+.gamepad-navigation__keys > span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-tertiary);
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.gamepad-navigation kbd {
+  min-width: 30px;
+  padding: 6px 8px;
+  border: 1px solid var(--border-strong);
+  border-bottom-width: 2px;
+  border-radius: 7px;
+  background: var(--panel-bg-secondary);
+  color: var(--text-primary);
+  font-family: 'SFMono-Regular', Consolas, monospace;
+  font-size: 9px;
+  text-align: center;
+}
+
+.gamepad-focus {
+  position: relative;
+  z-index: 4;
+  outline: 3px solid var(--focus-ring) !important;
+  outline-offset: 3px;
+  box-shadow:
+    0 0 0 7px color-mix(in srgb, var(--focus-ring) 18%, transparent),
+    0 8px 24px color-mix(in srgb, var(--focus-ring) 18%, transparent) !important;
+  animation: gamepad-focus-pulse 780ms ease-in-out infinite alternate;
 }
 
 .follow-panel {
@@ -1363,6 +1801,21 @@ watch([followSource, followTarget, followScale, followThreshold], () => {
   border: 1px solid var(--border-color);
   border-radius: var(--radius-lg);
   background: color-mix(in srgb, var(--panel-bg-secondary) 88%, transparent);
+  cursor: pointer;
+  transition:
+    border-color var(--transition-fast),
+    background var(--transition-fast),
+    transform var(--transition-fast);
+}
+
+.scene-card:hover:not([aria-disabled='true']) {
+  border-color: color-mix(in srgb, var(--scene-color) 48%, var(--border-color));
+  background: color-mix(in srgb, var(--scene-color) 7%, var(--panel-bg-secondary));
+  transform: translateY(-2px);
+}
+
+.scene-card[aria-disabled='true'] {
+  cursor: not-allowed;
 }
 
 .scene-card::before {
@@ -1636,6 +2089,15 @@ watch([followSource, followTarget, followScale, followThreshold], () => {
   }
 }
 
+@keyframes gamepad-focus-pulse {
+  from {
+    outline-color: color-mix(in srgb, var(--focus-ring) 72%, transparent);
+  }
+  to {
+    outline-color: var(--focus-ring);
+  }
+}
+
 @media (max-width: 980px) {
   .vibration-summary {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1643,6 +2105,15 @@ watch([followSource, followTarget, followScale, followThreshold], () => {
 
   .scene-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .gamepad-navigation {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .gamepad-navigation__keys {
+    justify-content: flex-start;
   }
 
   .follow-config {
@@ -1661,6 +2132,11 @@ watch([followSource, followTarget, followScale, followThreshold], () => {
 
   .scene-panel__controls {
     align-items: stretch;
+    flex-direction: column;
+  }
+
+  .gamepad-navigation__titleline {
+    align-items: flex-start;
     flex-direction: column;
   }
 
@@ -1686,7 +2162,8 @@ watch([followSource, followTarget, followScale, followThreshold], () => {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .vibration-hero__status--active .vibration-hero__pulse {
+  .vibration-hero__status--active .vibration-hero__pulse,
+  .gamepad-focus {
     animation: none;
   }
 }

@@ -19,17 +19,23 @@
 
 namespace gamepad_lab::native {
 
-// Microsoft.GameInput 2.x keeps its ABI in a versioned namespace. Contain that
+// Microsoft.GameInput 3.x keeps its ABI in a versioned namespace. Contain that
 // SDK detail here so the bridge's public C ABI remains version-independent.
-using namespace ::GameInput::v2;
+using namespace ::GameInput::v3;
 
 constexpr std::size_t kStateBufferCapacity = 8192;
 constexpr std::uint32_t kMaxReadingsPerDevicePerPass = 4096;
+// Bounded storage with headroom at 8 kHz; snapshots use only the last second.
+constexpr std::size_t kReportIntervalWindowCapacity = 16384;
+// Controller streams are far denser. A few reports per second are
+// change-triggered noise such as stick drift, not a report rate.
+constexpr std::uint32_t kMinimumReportsForRate = 16;
 
 void clear_last_error() noexcept;
 void set_last_error(std::string_view message) noexcept;
 const char* last_error() noexcept;
 std::string format_hresult(const char* operation, HRESULT result);
+std::wstring utf8_to_wide(const char* value);
 
 float clamp_unit(float value) noexcept;
 
@@ -58,6 +64,77 @@ private:
     std::size_t size_ = 0;
 };
 
+class ReportTimingAccumulator final {
+public:
+    void record(std::uint64_t performance_counter_ticks, std::uint8_t report_id = 0);
+    GibInputReportMetrics snapshot(
+        std::uint64_t performance_counter_frequency,
+        std::uint64_t current_performance_counter_ticks,
+        bool available,
+        bool active,
+        std::uint32_t read_error_count) const;
+    void clear();
+
+private:
+    mutable std::mutex mutex_;
+    struct Report {
+        std::uint64_t ticks = 0;
+        std::uint8_t id = 0;
+    };
+    std::array<Report, kReportIntervalWindowCapacity> reports_{};
+    std::size_t write_index_ = 0;
+    std::size_t interval_count_ = 0;
+    std::uint64_t last_timestamp_ticks_ = 0;
+    std::uint64_t total_report_count_ = 0;
+};
+
+// A HID top-level collection that can deliver a controller's input reports.
+struct HidInputInterface {
+    std::wstring path;
+    std::wstring instance_id;
+    std::uint16_t usage_page = 0;
+    std::uint16_t usage = 0;
+    std::uint16_t input_report_length = 0;
+    bool has_report_ids = false;
+};
+
+constexpr int kHidInputRankExcluded = -1;
+
+// 0 is the collection that defines the controller (Generic Desktop gamepad or
+// joystick); 1 is a vendor-defined channel, which a few controllers use for
+// input instead. Keyboard, mouse, consumer and system control collections
+// never carry controller reports and are excluded.
+int hid_input_rank(std::uint16_t usage_page, std::uint16_t usage) noexcept;
+
+// Lists the HID input collections of one physical device, best first.
+// GameInput identifies XInput and GIP controllers by a USB rather than a HID
+// path, so the collections are located through the device container instead.
+// Matching falls back to GameInput's own path, then to Vendor/Product ID,
+// which cannot tell apart two identical controllers.
+std::vector<HidInputInterface> find_hid_input_interfaces(
+    const GUID& container_id,
+    std::uint16_t vendor_id,
+    std::uint16_t product_id,
+    const char* gameinput_device_path);
+
+class HidReportMonitor final {
+public:
+    HidReportMonitor();
+    ~HidReportMonitor();
+
+    HidReportMonitor(const HidReportMonitor&) = delete;
+    HidReportMonitor& operator=(const HidReportMonitor&) = delete;
+
+    bool start(const HidInputInterface& input);
+    void stop() noexcept;
+    bool available() const noexcept;
+    GibInputReportMetrics metrics() const noexcept;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> implementation_;
+};
+
 struct DeviceRecord final {
     GibDeviceHandle handle = 0;
     Microsoft::WRL::ComPtr<IGameInputDevice> device;
@@ -72,6 +149,13 @@ struct DeviceRecord final {
     GibControllerState latest_state{};
     bool has_latest_state = false;
     Microsoft::WRL::ComPtr<IGameInputReading> last_reading;
+    GUID container_id{};
+    // Set while report rate measurement is opted in for this device.
+    std::atomic<bool> report_monitor_requested{false};
+    std::atomic<bool> raw_hid_input{false};
+    std::unique_ptr<HidReportMonitor> hid_report_monitor;
+    // Timestamps of every GameInput reading, in GameInput microseconds.
+    ReportTimingAccumulator reading_timing;
     std::mutex command_mutex;
 };
 
@@ -87,15 +171,23 @@ public:
     void shutdown();
     bool is_initialized() const;
 
+    std::uint64_t current_timestamp_ns() const;
+
     std::uint32_t device_count() const;
     bool get_device_info(std::uint32_t index, GibDeviceInfo& output) const;
     bool get_rumble_capabilities(
         GibDeviceHandle handle,
         GibRumbleCapabilities& output) const;
+    GibInputReportMetrics reading_metrics(const DeviceRecord& record) const;
     std::uint32_t read_states(
         GibDeviceHandle handle,
         GibControllerState* output,
         std::uint32_t capacity);
+    bool get_input_report_metrics(
+        GibDeviceHandle handle,
+        GibInputReportMetrics& output) const;
+    bool start_input_report_monitor(GibDeviceHandle handle);
+    void stop_input_report_monitor(GibDeviceHandle handle);
     bool set_rumble(
         GibDeviceHandle handle,
         float low_frequency,
@@ -174,5 +266,14 @@ std::uint64_t gameinput_timestamp_to_nanoseconds(
 bool supports_requested_rumble(
     const GibRumbleCapabilities& capabilities,
     const GameInputRumbleParams& params) noexcept;
+
+// Windows HID and GameInput are independent native counters for the same
+// device, and neither can observe more reports than the device sends. HID is
+// the exact count, so it wins ties; GameInput readings only replace it when
+// they exceed the HID count by a clear margin, which means the HID collection
+// is a slower side channel rather than the controller's input stream.
+GibInputReportMetrics select_report_metrics(
+    const GibInputReportMetrics& hid,
+    const GibInputReportMetrics& readings);
 
 }  // namespace gamepad_lab::native

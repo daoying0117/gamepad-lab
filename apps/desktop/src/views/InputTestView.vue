@@ -6,10 +6,40 @@ import NavIcon from '@/components/common/NavIcon.vue'
 import StatusBadge from '@/components/common/StatusBadge.vue'
 import ControllerVisualizer from '@/components/controller/ControllerVisualizer.vue'
 import { formatPercent } from '@/services/formatters'
+import { hasLiveReportRate, reportSourceName, reportStatus } from '@/services/reportTelemetry'
 import { useControllerStore } from '@/stores/controller'
 
 const controllerStore = useControllerStore()
-const { selectedDevice, latestSnapshot, monitorActive, errorMessage } = storeToRefs(controllerStore)
+const {
+  selectedDevice,
+  latestSnapshot,
+  inputReportMetrics,
+  stateUpdateMetrics,
+  monitorActive,
+  errorMessage,
+} = storeToRefs(controllerStore)
+
+const rateIsLive = computed(() => hasLiveReportRate(inputReportMetrics.value, monitorActive.value))
+const liveReportLabel = computed(() =>
+  rateIsLive.value
+    ? formatRate(inputReportMetrics.value.reportRateHz) + ' Hz · ' + reportSourceName(inputReportMetrics.value.source)
+    : reportStatus(inputReportMetrics.value, monitorActive.value),
+)
+const reportBadgeTone = computed(() =>
+  rateIsLive.value && inputReportMetrics.value.readErrorCount === 0 ? 'success' : 'neutral',
+)
+
+const reportSourceLabel = computed(() => {
+  const stateRate = formatRate(stateUpdateMetrics.value.reportRateHz)
+  if (!inputReportMetrics.value.available) {
+    return `原始报告不可用 · 状态更新 ${stateRate} Hz（非回报率）`
+  }
+  const errorLabel =
+    inputReportMetrics.value.readErrorCount > 0
+      ? ` · 读取错误 ${inputReportMetrics.value.readErrorCount}`
+      : ''
+  return `${reportSourceName(inputReportMetrics.value.source)} · ${inputReportMetrics.value.windowSampleCount} 包 · 状态更新 ${stateRate} Hz${errorLabel}`
+})
 
 const digitalInputs = computed(() => {
   const buttons = latestSnapshot.value?.buttons ?? {}
@@ -46,6 +76,23 @@ function formatTrigger(value: number | undefined): string {
 function triggerWidth(value: number | undefined): string {
   return value === undefined ? '0%' : formatPercent(value)
 }
+
+function formatRate(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) {
+    return '—'
+  }
+  return value >= 100 ? value.toFixed(0) : value.toFixed(1)
+}
+
+function formatMilliseconds(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) {
+    return '—'
+  }
+  if (value < 1) {
+    return value.toFixed(3)
+  }
+  return value < 10 ? value.toFixed(2) : value.toFixed(1)
+}
 </script>
 
 <template>
@@ -58,19 +105,35 @@ function triggerWidth(value: number | undefined): string {
             <StatusBadge v-if="selectedDevice" tone="success">真实设备</StatusBadge>
           </div>
           <h2>{{ selectedDevice?.displayName ?? '等待设备' }}</h2>
-          <p>按键按实际方位分散排列；所有高亮和数值均来自 GameInput 原生 Reading。</p>
+          <p>按键状态来自 GameInput；回报率仅使用原生 HID 原始报告，不受界面刷新率限制。</p>
         </div>
-        <StatusBadge :tone="monitorActive ? 'success' : 'neutral'" dot>
-          {{ monitorActive ? '60 Hz 摘要监控中' : '监控未启动' }}
+        <StatusBadge :tone="reportBadgeTone" dot>
+          {{ liveReportLabel }}
         </StatusBadge>
       </div>
 
       <ControllerVisualizer :snapshot="latestSnapshot" />
 
       <div class="controller-panel__footer">
-        <span>序列号 {{ latestSnapshot?.sequence ?? '—' }}</span>
-        <span>单调时间戳 {{ latestSnapshot?.timestampNs ?? '—' }} ns</span>
-        <span>来源 Microsoft GameInput</span>
+        <div class="report-footer-metric" title="最近 1 秒内最活跃 Report ID 的主机接收率；至少采集 250 ms，覆盖 250–8000 Hz">
+          <span>实时回报率</span>
+          <strong>{{ formatRate(rateIsLive ? inputReportMetrics.reportRateHz : null) }}<small>Hz</small></strong>
+        </div>
+        <div class="report-footer-metric" title="统计窗口内报告到达主机的平均间隔">
+          <span>平均间隔</span>
+          <strong>{{ formatMilliseconds(rateIsLive ? inputReportMetrics.sampleIntervalMs : null) }}<small>ms</small></strong>
+        </div>
+        <div class="report-footer-metric" title="最新 HID 报告到达主机后至本次查询的时间；不等同于设备内部传输耗时">
+          <span>距上次报告</span>
+          <strong>{{ formatMilliseconds(inputReportMetrics.packetLatencyMs) }}<small>ms</small></strong>
+        </div>
+        <div class="report-footer-metric" title="最近 1 秒内同一 Report ID 的主机接收间隔标准差，包含系统调度和驱动批量交付影响">
+          <span>抖动</span>
+          <strong>{{ formatMilliseconds(rateIsLive ? inputReportMetrics.jitterMs : null) }}<small>ms</small></strong>
+        </div>
+        <span class="controller-panel__source">
+          {{ reportSourceLabel }}
+        </span>
       </div>
     </section>
 
@@ -166,3 +229,48 @@ function triggerWidth(value: number | undefined): string {
     </aside>
   </div>
 </template>
+
+<style scoped>
+.controller-panel__footer {
+  justify-content: flex-start;
+}
+
+.report-footer-metric {
+  display: flex;
+  min-width: 105px;
+  align-items: baseline;
+  gap: 7px;
+}
+
+.report-footer-metric span {
+  color: var(--text-tertiary);
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+}
+
+.report-footer-metric strong {
+  color: var(--text-primary);
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.report-footer-metric:first-child strong {
+  color: var(--accent-hover);
+}
+
+.report-footer-metric small {
+  margin-left: 3px;
+  color: var(--text-tertiary);
+  font-size: 7px;
+  font-weight: 600;
+}
+
+.controller-panel__source {
+  margin-left: auto;
+  color: var(--text-tertiary);
+  font-size: 8px;
+  white-space: nowrap;
+}
+</style>

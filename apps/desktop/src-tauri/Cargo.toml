@@ -1,6 +1,6 @@
 [package]
 name = "gamepad-lab"
-version = "0.1.0"
+version = "0.1.1"
 description = "Windows controller diagnostics"
 authors = ["Gamepad Lab contributors"]
 edition = "2021"

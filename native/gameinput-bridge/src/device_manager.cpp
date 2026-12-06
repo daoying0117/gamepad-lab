@@ -217,6 +217,9 @@ void BridgeManager::shutdown() {
             static_cast<void>(handle);
             send_zero_rumble(record);
             record->connected.store(false, std::memory_order_release);
+            if (record->hid_report_monitor) {
+                record->hid_report_monitor->stop();
+            }
             record->states.clear();
             record->last_reading.Reset();
         }
@@ -229,6 +232,19 @@ void BridgeManager::shutdown() {
 bool BridgeManager::is_initialized() const {
     std::lock_guard lifecycle_lock(lifecycle_mutex_);
     return game_input_ != nullptr;
+}
+
+std::uint64_t BridgeManager::current_timestamp_ns() const {
+    std::lock_guard lifecycle_lock(lifecycle_mutex_);
+    if (!game_input_) {
+        set_last_error("GameInput Bridge is not initialized");
+        return 0;
+    }
+
+    const std::uint64_t timestamp_ns =
+        gameinput_timestamp_to_nanoseconds(game_input_->GetCurrentTimestamp());
+    clear_last_error();
+    return timestamp_ns;
 }
 
 std::uint32_t BridgeManager::device_count() const {
@@ -249,6 +265,10 @@ bool BridgeManager::get_device_info(
     }
 
     output = records[index]->info;
+    // This flag changes when a report monitor starts; the rest of the device
+    // info is immutable while the device stays connected.
+    output.capabilities.raw_hid_input =
+        records[index]->raw_hid_input.load(std::memory_order_acquire);
     clear_last_error();
     return true;
 }
@@ -284,6 +304,124 @@ std::uint32_t BridgeManager::read_states(
     const std::uint32_t count = record->states.pop(output, capacity);
     clear_last_error();
     return count;
+}
+
+bool BridgeManager::get_input_report_metrics(
+    GibDeviceHandle handle,
+    GibInputReportMetrics& output) const {
+    const auto record = find_device(handle);
+    if (!record || !record->connected.load(std::memory_order_acquire)) {
+        set_last_error("Device handle is invalid or disconnected");
+        return false;
+    }
+
+    if (!record->report_monitor_requested.load(std::memory_order_acquire)) {
+        output = GibInputReportMetrics{};
+        output.struct_size = static_cast<std::uint32_t>(sizeof(output));
+        output.source = GibInputReportUnavailable;
+        clear_last_error();
+        return true;
+    }
+
+    // Windows HID delivers every input report of one collection, including
+    // ones whose content did not change. GameInput generates a reading only
+    // for a report that changed the controller state, but it also sees
+    // XInput and GIP controllers whose reports never reach a HID collection
+    // an application can read. Neither counter can exceed the device's real
+    // rate, so the one that observed more reports in the last second is
+    // the closer measurement.
+    GibInputReportMetrics hid{};
+    if (record->hid_report_monitor) {
+        hid = record->hid_report_monitor->metrics();
+    }
+    output = select_report_metrics(hid, reading_metrics(*record));
+    clear_last_error();
+    return true;
+}
+
+GibInputReportMetrics BridgeManager::reading_metrics(
+    const DeviceRecord& record) const {
+    GibInputReportMetrics output{};
+    output.struct_size = static_cast<std::uint32_t>(sizeof(output));
+    if (!game_input_) {
+        return output;
+    }
+    // Reading timestamps and GetCurrentTimestamp share GameInput's
+    // microsecond clock, so the accumulator runs on that clock directly.
+    constexpr std::uint64_t gameinput_clock_frequency = 1'000'000;
+    output = record.reading_timing.snapshot(
+        gameinput_clock_frequency,
+        game_input_->GetCurrentTimestamp(),
+        true,
+        true,
+        0);
+    output.source = GibInputReportGameInputRaw;
+    return output;
+}
+
+bool BridgeManager::start_input_report_monitor(GibDeviceHandle handle) {
+    const auto record = find_device(handle);
+    if (!record || !record->connected.load(std::memory_order_acquire)) {
+        set_last_error("Device handle is invalid or disconnected");
+        return false;
+    }
+
+    // Only one high-rate HID reader thread is allowed at a time.
+    {
+        std::lock_guard devices_lock(devices_mutex_);
+        for (const auto& [other_handle, other] : devices_) {
+            static_cast<void>(other_handle);
+            if (other != record && other->hid_report_monitor) {
+                other->hid_report_monitor->stop();
+                other->hid_report_monitor.reset();
+            }
+        }
+    }
+
+    record->reading_timing.clear();
+    record->raw_hid_input.store(false, std::memory_order_release);
+
+    // GameInput reports XInput and GIP controllers by their USB path, not by
+    // a HID one, so the readable collection is looked up through the device
+    // container. Controllers without any (Bluetooth Xbox, for example) are
+    // still measured from their GameInput readings.
+    bool hid_running = false;
+    const std::vector<HidInputInterface> interfaces = find_hid_input_interfaces(
+        record->container_id,
+        record->info.vendor_id,
+        record->info.product_id,
+        record->info.interface_path);
+    for (const HidInputInterface& input : interfaces) {
+        if (!record->hid_report_monitor) {
+            record->hid_report_monitor = std::make_unique<HidReportMonitor>();
+        }
+        if (record->hid_report_monitor->start(input)) {
+            hid_running = true;
+            break;
+        }
+    }
+    if (!hid_running && record->hid_report_monitor) {
+        record->hid_report_monitor.reset();
+    }
+    record->raw_hid_input.store(hid_running, std::memory_order_release);
+    record->report_monitor_requested.store(true, std::memory_order_release);
+
+    clear_last_error();
+    return true;
+}
+
+void BridgeManager::stop_input_report_monitor(GibDeviceHandle handle) {
+    const auto record = find_device(handle);
+    if (record) {
+        record->report_monitor_requested.store(false, std::memory_order_release);
+        record->raw_hid_input.store(false, std::memory_order_release);
+        record->reading_timing.clear();
+        if (record->hid_report_monitor) {
+            record->hid_report_monitor->stop();
+            record->hid_report_monitor.reset();
+        }
+    }
+    clear_last_error();
 }
 
 std::shared_ptr<DeviceRecord> BridgeManager::find_device(
@@ -396,14 +534,8 @@ void BridgeManager::on_reading(IGameInputReading* reading) {
         return;
     }
 
-    Microsoft::WRL::ComPtr<IGameInputDevice> device;
-    reading->GetDevice(&device);
-    const auto record = find_device(device.Get());
-    if (!record || !record->connected.load(std::memory_order_acquire)) {
-        return;
-    }
-
-    process_reading(record, reading);
+    // Standard gamepad state retains one history cursor on the worker thread.
+    reading_wait_condition_.notify_one();
 }
 
 void BridgeManager::on_device_status(
@@ -441,6 +573,8 @@ void BridgeManager::on_device_status(
         record->handle = handle;
         record->device = device;
         record->info = make_device_info(handle, *source_info);
+        record->container_id = source_info->containerId;
+        record->info.capabilities.raw_hid_input = false;
         record->connected.store(true, std::memory_order_release);
         devices_.emplace(handle, record);
         device_handles_.emplace(device, handle);
@@ -465,6 +599,9 @@ void BridgeManager::on_device_status(
 
     if (disconnected_record) {
         disconnected_record->connected.store(false, std::memory_order_release);
+        if (disconnected_record->hid_report_monitor) {
+            disconnected_record->hid_report_monitor->stop();
+        }
         send_zero_rumble(disconnected_record);
         disconnected_record->states.clear();
     }

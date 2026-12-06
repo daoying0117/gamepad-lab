@@ -88,6 +88,22 @@ pub struct RawControllerState {
     pub right_trigger: f32,
 }
 
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RawInputReportMetrics {
+    pub struct_size: u32,
+    pub source: i32,
+    pub available: u32,
+    pub active: u32,
+    pub total_report_count: u64,
+    pub window_report_count: u32,
+    pub read_error_count: u32,
+    pub report_rate_hz: f64,
+    pub sample_interval_ms: f64,
+    pub packet_latency_ms: f64,
+    pub jitter_ms: f64,
+}
+
 #[link(name = "gameinput_bridge")]
 extern "C" {
     pub fn gib_get_abi_version() -> u32;
@@ -95,8 +111,12 @@ extern "C" {
     pub fn gib_initialize() -> bool;
     pub fn gib_shutdown();
     pub fn gib_get_device_count() -> u32;
+    pub fn gib_get_current_timestamp_ns() -> u64;
     pub fn gib_get_device_info(index: u32, output: *mut c_void, output_size: u32) -> bool;
     pub fn gib_read_states(device: u64, output: *mut RawControllerState, capacity: u32) -> u32;
+    pub fn gib_get_input_report_metrics(device: u64, output: *mut RawInputReportMetrics) -> bool;
+    pub fn gib_start_input_report_monitor(device: u64) -> bool;
+    pub fn gib_stop_input_report_monitor(device: u64);
     pub fn gib_set_rumble(
         device: u64,
         low_frequency: f32,

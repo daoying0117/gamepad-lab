@@ -73,7 +73,43 @@ fn run(command: &mut Command, operation: &str) {
     assert!(status.success(), "{operation} failed with {status}");
 }
 
-fn build_gameinput_bridge() {
+fn emit_rerun_if_changed(path: &Path) {
+    if path.is_dir() {
+        let entries = fs::read_dir(path)
+            .unwrap_or_else(|error| panic!("failed to inspect {}: {error}", path.display()));
+        for entry in entries {
+            let entry = entry.unwrap_or_else(|error| {
+                panic!("failed to inspect an entry in {}: {error}", path.display())
+            });
+            emit_rerun_if_changed(&entry.path());
+        }
+    } else {
+        println!("cargo:rerun-if-changed={}", path.display());
+    }
+}
+
+struct NativeBuildArtifacts {
+    bridge_dll: PathBuf,
+    gameinput_redist: PathBuf,
+    target_profile_dir: PathBuf,
+}
+
+impl NativeBuildArtifacts {
+    fn stage(&self) {
+        fs::copy(
+            &self.bridge_dll,
+            self.target_profile_dir.join("gameinput_bridge.dll"),
+        )
+        .expect("GameInput Bridge DLL must be copied beside the Rust executable");
+        fs::copy(
+            &self.gameinput_redist,
+            self.target_profile_dir.join("GameInputRedist.msi"),
+        )
+        .expect("GameInput redistributable must be copied into the bundle staging directory");
+    }
+}
+
+fn build_gameinput_bridge() -> NativeBuildArtifacts {
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     assert_eq!(
         target_os, "windows",
@@ -125,39 +161,44 @@ fn build_gameinput_bridge() {
     let native_output = native_build.join(configuration);
     let import_library = native_output.join("gameinput_bridge.lib");
     let bridge_dll = native_output.join("gameinput_bridge.dll");
+    let gameinput_redist = native_output.join("GameInputRedist.msi");
     assert!(
-        import_library.is_file() && bridge_dll.is_file(),
+        import_library.is_file() && bridge_dll.is_file() && gameinput_redist.is_file(),
         "GameInput Bridge artifacts were not produced in {}",
         native_output.display()
     );
 
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR must be available"));
+    // OUT_DIR sits under <target>/<profile>/build/<crate>-<hash>/out. Locate
+    // the profile directory by its `deps` sibling instead of a fixed ancestor
+    // count, which varies with Cargo versions and target triples.
     let target_profile_dir = out_dir
         .ancestors()
-        .nth(3)
-        .expect("Cargo target profile directory must exist");
-    fs::copy(&bridge_dll, target_profile_dir.join("gameinput_bridge.dll"))
-        .expect("GameInput Bridge DLL must be copied beside the Rust executable");
+        .find(|candidate| candidate.join("deps").is_dir())
+        .expect("Cargo target profile directory must exist")
+        .to_path_buf();
+    let artifacts = NativeBuildArtifacts {
+        bridge_dll,
+        gameinput_redist,
+        target_profile_dir: target_profile_dir.to_path_buf(),
+    };
+    artifacts.stage();
 
     println!("cargo:rustc-link-search=native={}", native_output.display());
     println!("cargo:rustc-link-lib=dylib=gameinput_bridge");
-    println!(
-        "cargo:rerun-if-changed={}",
-        native_source.join("src").display()
-    );
-    println!(
-        "cargo:rerun-if-changed={}",
-        native_source.join("include").display()
-    );
-    println!(
-        "cargo:rerun-if-changed={}",
-        native_source.join("CMakeLists.txt").display()
-    );
+    emit_rerun_if_changed(&native_source.join("src"));
+    emit_rerun_if_changed(&native_source.join("include"));
+    emit_rerun_if_changed(&native_source.join("CMakeLists.txt"));
     println!("cargo:rerun-if-env-changed=CMAKE");
     println!("cargo:rerun-if-env-changed=GAMEINPUT_ROOT");
+    artifacts
 }
 
 fn main() {
-    build_gameinput_bridge();
+    let native_artifacts = build_gameinput_bridge();
     tauri_build::build();
+    // Tauri stages configured resources for every Cargo profile. Restage the
+    // freshly built profile-specific DLL afterward so a stale release resource
+    // can never overwrite the Debug bridge used by tests and development.
+    native_artifacts.stage();
 }

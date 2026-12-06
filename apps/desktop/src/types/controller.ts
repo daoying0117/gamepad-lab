@@ -54,6 +54,40 @@ export interface ControllerStateSnapshot {
   sampleRate?: number
 }
 
+export interface StickSample {
+  sequence: number
+  timestampNs: number
+  leftStick: AxisPoint
+  rightStick: AxisPoint
+}
+
+export interface ControllerSnapshotBatch {
+  deviceId: string
+  latest: ControllerStateSnapshot | null
+  stickSamples: StickSample[]
+  capturedAtNs: number
+  inputReportMetrics: InputReportMetrics
+}
+
+export type InputReportSource =
+  | 'windowsHid'
+  | 'gameInputRaw'
+  | 'gameInputState'
+  | 'unavailable'
+
+export interface InputReportMetrics {
+  source: InputReportSource
+  available: boolean
+  active: boolean
+  totalReportCount: number
+  readErrorCount: number
+  reportRateHz: number | null
+  sampleIntervalMs: number | null
+  packetLatencyMs: number | null
+  jitterMs: number | null
+  windowSampleCount: number
+}
+
 export interface BackendStatus {
   kind: InputBackendKind
   simulated: boolean

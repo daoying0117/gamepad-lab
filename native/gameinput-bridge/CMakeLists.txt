@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(gameinput_bridge VERSION 0.1.0 LANGUAGES C CXX)
+project(gameinput_bridge VERSION 0.1.1 LANGUAGES C CXX)
 
 if(NOT WIN32)
     message(FATAL_ERROR "GameInput Bridge supports Windows only")
@@ -13,30 +13,46 @@ endif()
 option(GIB_BUILD_TESTS "Build native GameInput Bridge tests" ON)
 set(GAMEINPUT_ROOT "" CACHE PATH "Path to an extracted Microsoft.GameInput NuGet package")
 
+# v2 has no RawDeviceReport API. Pin and checksum the official SDK.
+if(NOT GAMEINPUT_ROOT AND DEFINED ENV{GAMEINPUT_ROOT})
+    set(GAMEINPUT_ROOT "$ENV{GAMEINPUT_ROOT}")
+endif()
 if(NOT GAMEINPUT_ROOT)
-    if(DEFINED ENV{NUGET_PACKAGES})
-        set(_gib_nuget_packages "$ENV{NUGET_PACKAGES}")
-    elseif(DEFINED ENV{USERPROFILE})
-        set(_gib_nuget_packages "$ENV{USERPROFILE}/.nuget/packages")
-    endif()
-
-    if(DEFINED _gib_nuget_packages)
-        file(GLOB _gib_gameinput_versions
-            LIST_DIRECTORIES true
-            "${_gib_nuget_packages}/microsoft.gameinput/*")
-        if(_gib_gameinput_versions)
-            list(SORT _gib_gameinput_versions COMPARE NATURAL ORDER DESCENDING)
-            list(GET _gib_gameinput_versions 0 GAMEINPUT_ROOT)
+    set(_gib_sdk_version "3.4.265")
+    set(_gib_sdk_cache "${CMAKE_BINARY_DIR}/_deps/gameinput-${_gib_sdk_version}")
+    if(NOT EXISTS "${_gib_sdk_cache}/native/include/GameInput.h")
+        file(MAKE_DIRECTORY "${_gib_sdk_cache}")
+        set(_gib_sdk_archive "${CMAKE_BINARY_DIR}/_deps/gameinput-${_gib_sdk_version}.zip")
+        file(DOWNLOAD
+            "https://api.nuget.org/v3-flatcontainer/microsoft.gameinput/${_gib_sdk_version}/microsoft.gameinput.${_gib_sdk_version}.nupkg"
+            "${_gib_sdk_archive}"
+            EXPECTED_HASH SHA256=568354c2d5a3ce498d3563e3ccddc721c8ef286f737b06884b3fb666bed2f64e
+            TLS_VERIFY ON
+            STATUS _gib_download_status)
+        list(GET _gib_download_status 0 _gib_download_code)
+        if(NOT _gib_download_code EQUAL 0)
+            message(FATAL_ERROR "GameInput SDK restore failed: ${_gib_download_status}. Set GAMEINPUT_ROOT to an extracted 3.4+ SDK for offline builds.")
         endif()
+        file(ARCHIVE_EXTRACT INPUT "${_gib_sdk_archive}" DESTINATION "${_gib_sdk_cache}")
     endif()
+    set(GAMEINPUT_ROOT "${_gib_sdk_cache}")
 endif()
 
 set(_gib_gameinput_header "${GAMEINPUT_ROOT}/native/include/GameInput.h")
 set(_gib_gameinput_library "${GAMEINPUT_ROOT}/native/lib/x64/GameInput.lib")
-if(NOT EXISTS "${_gib_gameinput_header}" OR NOT EXISTS "${_gib_gameinput_library}")
+set(_gib_gameinput_redist "${GAMEINPUT_ROOT}/redist/GameInputRedist.msi")
+if(NOT EXISTS "${_gib_gameinput_header}"
+        OR NOT EXISTS "${_gib_gameinput_library}"
+        OR NOT EXISTS "${_gib_gameinput_redist}")
     message(FATAL_ERROR
         "Microsoft.GameInput NuGet package was not found. "
         "Set GAMEINPUT_ROOT to the extracted package directory.")
+endif()
+
+file(STRINGS "${_gib_gameinput_header}" _gib_api_version REGEX "^#define GAMEINPUT_API_VERSION 3$")
+file(STRINGS "${_gib_gameinput_header}" _gib_raw_report_api REGEX "DECLARE_INTERFACE_IID_.*IGameInputRawDeviceReport")
+if(NOT _gib_api_version OR NOT _gib_raw_report_api)
+    message(FATAL_ERROR "GameInput SDK 3.4 or newer is required for raw input report measurement.")
 endif()
 
 message(STATUS "Using Microsoft.GameInput from: ${GAMEINPUT_ROOT}")
@@ -44,6 +60,8 @@ message(STATUS "Using Microsoft.GameInput from: ${GAMEINPUT_ROOT}")
 add_library(gameinput_bridge_core STATIC
     src/bridge_util.cpp
     src/device_manager.cpp
+    src/hid_interface_resolver.cpp
+    src/hid_report_monitor.cpp
     src/reading_worker.cpp
     src/rumble_controller.cpp)
 
@@ -54,7 +72,12 @@ target_include_directories(gameinput_bridge_core
     PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src"
         "${GAMEINPUT_ROOT}/native/include")
-target_link_libraries(gameinput_bridge_core PUBLIC "${_gib_gameinput_library}")
+target_link_libraries(gameinput_bridge_core
+    PUBLIC
+        "${_gib_gameinput_library}"
+        hid.lib
+        setupapi.lib
+        cfgmgr32.lib)
 target_compile_definitions(gameinput_bridge_core
     PUBLIC
         WIN32_LEAN_AND_MEAN
@@ -75,13 +98,18 @@ target_link_libraries(gameinput_bridge PRIVATE gameinput_bridge_core)
 set_target_properties(gameinput_bridge PROPERTIES
     OUTPUT_NAME "gameinput_bridge"
     VERSION "${PROJECT_VERSION}")
+add_custom_command(TARGET gameinput_bridge POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+        "${_gib_gameinput_redist}"
+        "$<TARGET_FILE_DIR:gameinput_bridge>/GameInputRedist.msi"
+    COMMENT "Copying the Microsoft GameInput redistributable")
 
 if(MSVC)
     foreach(_gib_target gameinput_bridge_core gameinput_bridge)
         target_compile_options(${_gib_target} PRIVATE /W4 /WX /permissive- /EHsc /utf-8)
     endforeach()
     set_property(TARGET gameinput_bridge_core gameinput_bridge
-        PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+        PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()
 
 if(GIB_BUILD_TESTS)
@@ -99,7 +127,7 @@ if(GIB_BUILD_TESTS)
         target_compile_options(
             gameinput_bridge_tests PRIVATE /W4 /WX /permissive- /EHsc /utf-8)
         set_property(TARGET gameinput_bridge_tests
-            PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+            PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
     endif()
     add_test(NAME gameinput_bridge_native_tests COMMAND gameinput_bridge_tests)
 
@@ -110,7 +138,7 @@ if(GIB_BUILD_TESTS)
     if(MSVC)
         target_compile_options(gameinput_bridge_c_abi_test PRIVATE /W4 /WX /utf-8)
         set_property(TARGET gameinput_bridge_c_abi_test
-            PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+            PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
     endif()
     add_test(NAME gameinput_bridge_c_abi_smoke COMMAND gameinput_bridge_c_abi_test)
 
@@ -123,7 +151,7 @@ if(GIB_BUILD_TESTS)
         target_compile_options(
             gameinput_bridge_input_probe PRIVATE /W4 /WX /permissive- /EHsc /utf-8)
         set_property(TARGET gameinput_bridge_input_probe
-            PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+            PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
     endif()
 endif()
 

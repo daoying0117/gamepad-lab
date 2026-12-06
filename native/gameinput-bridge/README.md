@@ -1,6 +1,6 @@
 # GameInput Bridge
 
-阶段 3 的 Windows x64 C++17 原生桥接层。它通过 Microsoft GameInput 2.x
+阶段 3 的 Windows x64 C++17 原生桥接层。它通过 Microsoft GameInput 3.4+
 读取标准手柄状态，并向 Rust 等调用方暴露不含 COM 类型的稳定 C ABI。
 
 ## 已实现
@@ -10,6 +10,7 @@
 - Bridge 自有的单调设备句柄；设备断开后旧句柄立即失效
 - 标准按键、D-pad、双摇杆和双扳机状态读取
 - 8,192 条有界环形缓冲；溢出时保留最新样本
+- 原生输入报告计数：Windows HID 重叠读取与 GameInput Reading 时间戳，各在 1 秒窗口内汇总
 - 单调 GameInput 时间戳转换为纳秒
 - 设备信息和四路震动能力读取
 - 低频、高频、左扳机、右扳机四路独立震动命令
@@ -25,11 +26,10 @@
 - Windows 10 19H1+ x64
 - Visual Studio 2022/2026 C++ Build Tools 与 Windows SDK
 - CMake 3.25+
-- 已还原的 `Microsoft.GameInput` NuGet 包
+- 可访问官方 NuGet（首次下载）或已解压的 Microsoft.GameInput 3.4+ SDK
 - 已安装 Microsoft GameInput Runtime/Redistributable
 
-CMake 会从 `%NUGET_PACKAGES%` 或 `%USERPROFILE%\.nuget\packages` 自动选择最新
-`microsoft.gameinput` 版本。也可显式设置包根目录：
+CMake 自动下载并校验 Microsoft.GameInput 3.4.265 到构建目录。离线构建可通过 GAMEINPUT_ROOT 指定已解压的 3.4+ SDK；运行原始报告功能需要相应运行库，安装包已附带。
 
 ```powershell
 cmake -S native/gameinput-bridge `
@@ -50,12 +50,13 @@ cmake --install native/gameinput-bridge/build `
 
 ## C ABI
 
-ABI 版本为 `1`。调用方可通过 `gib_get_abi_version()` 和
+ABI 版本为 `4`。调用方可通过 `gib_get_abi_version()` 和
 `gib_get_device_info_size()` 在运行时校验兼容性。
 
 - 生命周期：`gib_initialize`、`gib_shutdown`、`gib_is_initialized`
 - 枚举：`gib_get_device_count`、`gib_get_device_info`
-- 输入：`gib_read_states`
+- 输入：`gib_read_states`、`gib_get_input_report_metrics`、
+  `gib_start_input_report_monitor`、`gib_stop_input_report_monitor`
 - 能力：`gib_get_rumble_capabilities`
 - 输出：`gib_set_rumble`、`gib_stop_rumble`、`gib_stop_all_rumble`
 - 错误：`gib_get_last_error`
@@ -66,19 +67,27 @@ ABI 版本为 `1`。调用方可通过 `gib_get_abi_version()` 和
 
 ## 当前边界
 
-本层只实现 GameInput 标准手柄路径。GameInput 未明确提供的连接传输类型保持
-`Unknown`，Raw HID 能力保持 `false`，不通过设备名称或路径猜测支持情况。
-阶段 4 的 Rust FFI 已接入本 DLL；桌面输入测试只显示真实 GameInput 数据。
+标准按键状态继续使用 GameInput。`gib_start_input_report_monitor` 为设备启动原生回报率
+计数，应用选中手柄后会自动调用：
+
+- 通过设备容器 ID 查找属于该手柄的 HID 输入集合（GameInput 的 `pnpPath` 对 XInput
+  手柄是 USB 路径，不能当作 HID 路径打开），用重叠读取逐份采集 inputreport 时间戳。
+- 同时对 GameInput Reading 的时间戳原生计数。GameInput 只在状态变化时产生 Reading，
+  这是没有可读取 HID 集合的设备（例如蓝牙 Xbox 手柄）唯一的计数来源。
+
+`gib_get_input_report_metrics` 返回最近 1 秒内报告数较多的那个计数器，并用 `source`
+标明来源。监视器未启动时指标返回不可用。
 
 ## 输入监听
 
-Bridge 注册 GameInput v2 Reading 回调作为实时输入主通道，同时保留
-`GetNextReading` 历史读取线程作为兜底。Reading 回调注册失败会使初始化明确失败，
-不会出现“设备已连接但监听器没有启动”的假成功状态。Windows 后台输入策略已启用，
-因此测试窗口失去焦点后仍可接收真实手柄输入。
+标准状态回调唤醒单一历史游标线程，由
+`GetNextReading` 按序排空全部保留的标准状态 Reading。Reading 回调注册失败会使初始化明确失败，
+不会出现“设备已连接但监听器没有启动”的假成功状态。Windows 后台输入策略已启用。
 
 构建测试目标后，可运行 10 秒只读硬件探针（不会发送震动命令）：
 
 ```powershell
 native/gameinput-bridge/build/Release/gameinput_bridge_input_probe.exe
 ```
+
+详细统计口径、兼容性边界及 250–8000 Hz 硬件验收步骤见 [回报率测试说明](../../docs/REPORT_RATE_TESTING.md)。

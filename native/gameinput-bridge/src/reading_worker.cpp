@@ -70,10 +70,11 @@ void BridgeManager::reading_loop() noexcept {
             }
 
             std::unique_lock wait_lock(reading_wait_mutex_);
-            reading_wait_condition_.wait_for(
-                wait_lock,
-                std::chrono::milliseconds(1),
-                [this] { return !reading_.load(std::memory_order_acquire); });
+            // Reading callbacks wake this single cursor-owning thread. The
+            // 1 ms timeout is only a fallback drain cadence; GetNextReading
+            // consumes retained state readings in order, so state collection is
+            // not capped by either this timeout or the 60 FPS UI batch drain.
+            reading_wait_condition_.wait_for(wait_lock, std::chrono::milliseconds(1));
         }
     } catch (const std::exception& exception) {
         set_last_error(exception.what());
@@ -158,6 +159,9 @@ void BridgeManager::process_reading(
         return;
     }
     record->last_timestamp_us.store(timestamp_us, std::memory_order_relaxed);
+    // Every reading with a new timestamp came from one input report that
+    // changed the controller state.
+    record->reading_timing.record(timestamp_us);
 
     GibControllerState output{};
     output.sequence = record->sequence.fetch_add(1, std::memory_order_relaxed) + 1;

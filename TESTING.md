@@ -68,3 +68,7 @@ ctest --test-dir native/gameinput-bridge/build -C Release --output-on-failure
 
 报告率测试只称为“应用可见输入报告间隔/报告率估值”；摇杆精度只称为
 “应用可见输出分辨率估值”。测试和快照中也使用相同语义，避免误导。
+
+## 原始报告回报率
+
+原生确定性测试覆盖 250–8000 Hz、1379 Hz 非预设频率、QPC/微秒时钟、不同摘要查询频率、批量交付、多 Report ID、过期数据和切换档位。真实设备必须按 [回报率验收步骤](./docs/REPORT_RATE_TESTING.md) 另外验证。

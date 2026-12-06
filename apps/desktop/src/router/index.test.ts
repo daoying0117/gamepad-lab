@@ -9,6 +9,14 @@ describe('router feature gates', () => {
     expect(router.resolve('/vibration').name).toBe('vibration-test')
   })
 
+  it('registers the completed stick trajectory test', () => {
+    expect(router.resolve('/sticks').name).toBe('stick-test')
+  })
+
+  it('registers the native HID rate test', () => {
+    expect(router.resolve('/polling').name).toBe('polling-test')
+  })
+
   it('does not register unfinished feature routes', () => {
     const registeredPaths = router.getRoutes().map((route) => route.path)
 

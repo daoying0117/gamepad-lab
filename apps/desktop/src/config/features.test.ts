@@ -8,14 +8,17 @@ import {
 
 describe('workbench feature availability', () => {
   it('only exposes completed real-device tests', () => {
-    expect(enabledWorkbenchFeatures.map((feature) => feature.id)).toEqual(['input', 'vibration'])
+    expect(enabledWorkbenchFeatures.map((feature) => feature.id)).toEqual([
+      'input',
+      'sticks',
+      'vibration',
+      'polling',
+    ])
   })
 
   it('keeps every unfinished diagnostic feature closed', () => {
     expect(disabledWorkbenchFeatures.map((feature) => feature.id)).toEqual([
-      'sticks',
       'triggers',
-      'polling',
       'raw',
     ])
   })

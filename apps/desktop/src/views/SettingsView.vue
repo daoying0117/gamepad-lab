@@ -77,7 +77,7 @@ const themes: Array<{ value: ThemePreference; label: string; description: string
         <NavIcon name="info" :size="18" />
         <p>
           输入测试和震动测试只使用真实 GameInput 设备，不使用模拟器数据。摇杆分析、
-          报告间隔、Raw HID 与导出仍保持关闭。
+          回报率测试使用原生 HID 采集；原始数据检查与导出仍保持关闭。
         </p>
       </div>
     </section>

@@ -1,12 +1,16 @@
 use crate::{
     controller::{
-        ffi::{NativeBridge, NativeBridgeError, NativeControllerState, NativeDeviceInfo},
+        ffi::{
+            NativeBridge, NativeBridgeError, NativeControllerState, NativeDeviceInfo,
+            NativeInputReportMetrics,
+        },
         ControllerBackend, ControllerBackendStatus,
     },
     error::AppError,
     models::{
         button_mask, ConnectionType, ControllerCapabilities, ControllerDeviceInfo,
-        ControllerSample, DpadState, InputBackendKind, RumbleCommand,
+        ControllerSample, DpadState, InputBackendKind, InputReportMetrics, InputReportSource,
+        RumbleCommand,
     },
 };
 
@@ -131,11 +135,41 @@ impl NativeControllerBackend {
         }
     }
 
+    fn map_input_report_metrics(source: NativeInputReportMetrics) -> InputReportMetrics {
+        let has_intervals = source.available
+            && source.active
+            && source.window_report_count >= 2
+            && source.report_rate_hz.is_finite()
+            && source.report_rate_hz > 0.0;
+        let measured =
+            |value: f64| (has_intervals && value.is_finite() && value >= 0.0).then_some(value);
+        InputReportMetrics {
+            source: match source.source {
+                1 => InputReportSource::WindowsHid,
+                2 => InputReportSource::GameInputRaw,
+                _ => InputReportSource::Unavailable,
+            },
+            available: source.available,
+            active: source.active,
+            total_report_count: source.total_report_count,
+            window_sample_count: source.window_report_count,
+            read_error_count: source.read_error_count,
+            report_rate_hz: measured(source.report_rate_hz).filter(|value| *value > 0.0),
+            sample_interval_ms: measured(source.sample_interval_ms),
+            packet_latency_ms: (source.available
+                && source.total_report_count > 0
+                && source.packet_latency_ms.is_finite()
+                && source.packet_latency_ms >= 0.0)
+                .then_some(source.packet_latency_ms),
+            jitter_ms: measured(source.jitter_ms),
+        }
+    }
+
     fn map_native_error(error: NativeBridgeError) -> AppError {
         let message = error.message().to_ascii_lowercase();
         if message.contains("disconnected") || message.contains("invalid or disconnected") {
             AppError::DeviceDisconnected
-        } else if message.contains("does not expose") || message.contains("not support") {
+        } else if message.contains("not support") {
             AppError::UnsupportedCapability
         } else if message.contains("finite") || message.contains("invalid argument") {
             AppError::InvalidArgument
@@ -193,6 +227,40 @@ impl ControllerBackend for NativeControllerBackend {
             .map_err(Self::map_native_error)
     }
 
+    fn current_timestamp_ns(&self) -> Result<u64, AppError> {
+        self.bridge()?
+            .current_timestamp_ns()
+            .map_err(Self::map_native_error)
+    }
+
+    fn input_report_metrics(&self, device_id: &str) -> Result<InputReportMetrics, AppError> {
+        if device_id.trim().is_empty() {
+            return Err(AppError::InvalidArgument);
+        }
+        self.bridge()?
+            .input_report_metrics(Self::parse_handle(device_id)?)
+            .map(Self::map_input_report_metrics)
+            .map_err(Self::map_native_error)
+    }
+
+    fn start_input_report_monitor(&self, device_id: &str) -> Result<(), AppError> {
+        if device_id.trim().is_empty() {
+            return Err(AppError::InvalidArgument);
+        }
+        self.bridge()?
+            .start_input_report_monitor(Self::parse_handle(device_id)?)
+            .map_err(Self::map_native_error)
+    }
+
+    fn stop_input_report_monitor(&self, device_id: &str) -> Result<(), AppError> {
+        if device_id.trim().is_empty() {
+            return Err(AppError::InvalidArgument);
+        }
+        self.bridge()?
+            .stop_input_report_monitor(Self::parse_handle(device_id)?);
+        Ok(())
+    }
+
     fn set_rumble(&self, device_id: &str, command: RumbleCommand) -> Result<(), AppError> {
         if device_id.trim().is_empty() {
             return Err(AppError::InvalidArgument);
@@ -237,7 +305,7 @@ mod tests {
             native::NativeControllerBackend,
             ControllerBackend,
         },
-        models::{button_mask, InputBackendKind},
+        models::{button_mask, InputBackendKind, InputReportSource},
     };
 
     #[test]
@@ -280,6 +348,52 @@ mod tests {
     }
 
     #[test]
+    fn report_metrics_do_not_publish_stale_or_warming_up_rates() {
+        use crate::controller::ffi::NativeInputReportMetrics;
+
+        let mut native = NativeInputReportMetrics {
+            source: 1,
+            available: true,
+            active: true,
+            total_report_count: 8000,
+            window_report_count: 8000,
+            report_rate_hz: 8000.0,
+            sample_interval_ms: 0.125,
+            packet_latency_ms: 0.5,
+            ..NativeInputReportMetrics::default()
+        };
+        let live = NativeControllerBackend::map_input_report_metrics(native);
+        assert_eq!(live.report_rate_hz, Some(8000.0));
+        assert_eq!(live.sample_interval_ms, Some(0.125));
+        native.source = 2;
+        let raw = NativeControllerBackend::map_input_report_metrics(native);
+        assert_eq!(raw.source, crate::models::InputReportSource::GameInputRaw);
+        assert_eq!(raw.report_rate_hz, Some(8000.0));
+        native.active = false;
+        let stopped = NativeControllerBackend::map_input_report_metrics(native);
+        assert_eq!(stopped.report_rate_hz, None);
+        assert_eq!(stopped.sample_interval_ms, None);
+        native.active = true;
+        native.report_rate_hz = 0.0;
+        native.packet_latency_ms = 500.0;
+        let stale = NativeControllerBackend::map_input_report_metrics(native);
+        assert_eq!(stale.report_rate_hz, None);
+        assert_eq!(stale.jitter_ms, None);
+        assert_eq!(stale.packet_latency_ms, Some(500.0));
+        native.window_report_count = 1;
+        native.total_report_count = 1;
+        assert_eq!(
+            NativeControllerBackend::map_input_report_metrics(native).report_rate_hz,
+            None
+        );
+        native.report_rate_hz = f64::NAN;
+        assert_eq!(
+            NativeControllerBackend::map_input_report_metrics(native).report_rate_hz,
+            None
+        );
+    }
+
+    #[test]
     fn backend_never_reports_itself_as_simulated() {
         let backend = NativeControllerBackend::new();
         let status = backend.status();
@@ -287,6 +401,66 @@ mod tests {
         assert!(!status.simulated);
         if status.real_input_available {
             assert!(backend.list_devices().is_ok());
+            assert!(backend.current_timestamp_ns().is_ok());
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a connected controller; move its sticks while it runs"]
+    fn report_monitor_measures_a_connected_controller() {
+        let backend = NativeControllerBackend::new();
+        let devices = backend.list_devices().expect("GameInput backend");
+        let Some(device) = devices.first() else {
+            return;
+        };
+        backend
+            .start_input_report_monitor(&device.device_id)
+            .expect("report monitor");
+
+        let mut latest = None;
+        for _ in 0..10 {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let metrics = backend
+                .input_report_metrics(&device.device_id)
+                .expect("report metrics");
+            eprintln!(
+                "source={:?} reports={} window={} rate={:?} interval={:?} jitter={:?} age={:?}",
+                metrics.source,
+                metrics.total_report_count,
+                metrics.window_sample_count,
+                metrics.report_rate_hz,
+                metrics.sample_interval_ms,
+                metrics.jitter_ms,
+                metrics.packet_latency_ms,
+            );
+            latest = Some(metrics);
+        }
+
+        let hid_capable = backend
+            .list_devices()
+            .expect("GameInput backend")
+            .into_iter()
+            .find(|other| other.device_id == device.device_id)
+            .is_some_and(|other| other.capabilities.raw_hid_input);
+        backend
+            .stop_input_report_monitor(&device.device_id)
+            .expect("stop report monitor");
+
+        let latest = latest.expect("metrics sampled");
+        assert!(
+            latest.available,
+            "a monitored controller exposes report telemetry"
+        );
+        assert_ne!(
+            latest.source,
+            InputReportSource::Unavailable,
+            "the controller is measured from HID reports or GameInput readings"
+        );
+        if latest.source == InputReportSource::WindowsHid {
+            assert!(
+                hid_capable,
+                "a HID-measured controller reports the capability"
+            );
         }
     }
 }

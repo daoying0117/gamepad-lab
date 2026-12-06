@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core'
 import type {
   BackendStatus,
   ControllerDeviceInfo,
-  ControllerStateSnapshot,
+  ControllerSnapshotBatch,
   RumbleCommand,
 } from '@/types/controller'
 
@@ -20,8 +20,16 @@ export const controllerService = {
     return invoke<ControllerDeviceInfo | null>('select_controller', { deviceId })
   },
 
-  getControllerSnapshot(): Promise<ControllerStateSnapshot> {
-    return invoke<ControllerStateSnapshot>('get_controller_snapshot')
+  getControllerSnapshotBatch(): Promise<ControllerSnapshotBatch> {
+    return invoke<ControllerSnapshotBatch>('get_controller_snapshot_batch')
+  },
+
+  startNativeReportMonitor(): Promise<void> {
+    return invoke<void>('start_native_report_monitor')
+  },
+
+  stopNativeReportMonitor(): Promise<void> {
+    return invoke<void>('stop_native_report_monitor')
   },
 
   startRumbleTest(command: RumbleCommand): Promise<RumbleCommand> {

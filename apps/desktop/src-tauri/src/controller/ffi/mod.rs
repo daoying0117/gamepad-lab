@@ -7,10 +7,11 @@ use std::{
 };
 
 use bindings::{
-    RawControllerCapabilities, RawControllerState, RawDeviceInfo, RawRumbleCapabilities,
+    RawControllerCapabilities, RawControllerState, RawDeviceInfo, RawInputReportMetrics,
+    RawRumbleCapabilities,
 };
 
-const EXPECTED_ABI_VERSION: u32 = 1;
+const EXPECTED_ABI_VERSION: u32 = 4;
 const MAX_READ_BATCH: usize = 8_192;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,6 +88,20 @@ pub struct NativeControllerState {
     pub right_stick_y: f32,
     pub left_trigger: f32,
     pub right_trigger: f32,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct NativeInputReportMetrics {
+    pub source: i32,
+    pub available: bool,
+    pub active: bool,
+    pub total_report_count: u64,
+    pub window_report_count: u32,
+    pub read_error_count: u32,
+    pub report_rate_hz: f64,
+    pub sample_interval_ms: f64,
+    pub packet_latency_ms: f64,
+    pub jitter_ms: f64,
 }
 
 fn last_error() -> String {
@@ -176,6 +191,21 @@ fn map_state(source: RawControllerState) -> NativeControllerState {
     }
 }
 
+fn map_input_report_metrics(source: RawInputReportMetrics) -> NativeInputReportMetrics {
+    NativeInputReportMetrics {
+        source: source.source,
+        available: source.available != 0,
+        active: source.active != 0,
+        total_report_count: source.total_report_count,
+        window_report_count: source.window_report_count,
+        read_error_count: source.read_error_count,
+        report_rate_hz: source.report_rate_hz,
+        sample_interval_ms: source.sample_interval_ms,
+        packet_latency_ms: source.packet_latency_ms,
+        jitter_ms: source.jitter_ms,
+    }
+}
+
 pub struct NativeBridge {
     initialized: bool,
 }
@@ -234,6 +264,16 @@ impl NativeBridge {
         Ok(devices)
     }
 
+    pub fn current_timestamp_ns(&self) -> Result<u64, NativeBridgeError> {
+        // SAFETY: The bridge is initialized for the lifetime of `self`, and
+        // this function returns a monotonic timestamp by value.
+        let timestamp_ns = unsafe { bindings::gib_get_current_timestamp_ns() };
+        if timestamp_ns == 0 {
+            return Err(bridge_failure("gib_get_current_timestamp_ns"));
+        }
+        Ok(timestamp_ns)
+    }
+
     pub fn read_states(
         &self,
         handle: u64,
@@ -266,6 +306,41 @@ impl NativeBridge {
 
         raw_states.truncate(count);
         Ok(raw_states.into_iter().map(map_state).collect())
+    }
+
+    pub fn input_report_metrics(
+        &self,
+        handle: u64,
+    ) -> Result<NativeInputReportMetrics, NativeBridgeError> {
+        let mut raw = RawInputReportMetrics::default();
+        // SAFETY: `raw` is writable storage matching the native ABI, and the
+        // bridge validates the opaque device handle before filling it.
+        if !unsafe { bindings::gib_get_input_report_metrics(handle, &mut raw) } {
+            return Err(bridge_failure("gib_get_input_report_metrics"));
+        }
+        if raw.struct_size as usize != mem::size_of::<RawInputReportMetrics>() {
+            return Err(NativeBridgeError::new(format!(
+                "GibInputReportMetrics size mismatch: native={}, rust={}",
+                raw.struct_size,
+                mem::size_of::<RawInputReportMetrics>()
+            )));
+        }
+        Ok(map_input_report_metrics(raw))
+    }
+
+    pub fn start_input_report_monitor(&self, handle: u64) -> Result<(), NativeBridgeError> {
+        // SAFETY: The handle is validated by the bridge, which also starts at
+        // most one high-rate monitor thread and owns its whole lifecycle.
+        let succeeded = unsafe { bindings::gib_start_input_report_monitor(handle) };
+        succeeded
+            .then_some(())
+            .ok_or_else(|| bridge_failure("gib_start_input_report_monitor"))
+    }
+
+    pub fn stop_input_report_monitor(&self, handle: u64) {
+        // SAFETY: The handle is validated by the bridge and stopping is
+        // idempotent; no report data crosses this boundary.
+        unsafe { bindings::gib_stop_input_report_monitor(handle) };
     }
 
     pub fn set_rumble(

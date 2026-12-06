@@ -173,4 +173,72 @@ describe('VibrationTestView', () => {
     await flushPromises()
     expect(stop).toHaveBeenCalledTimes(1)
   })
+
+  it('uses real dpad selection, A confirmation, and B emergency stop', async () => {
+    const start = vi
+      .spyOn(controllerService, 'startRumbleTest')
+      .mockImplementation(async (command) => command)
+    const stop = vi.spyOn(controllerService, 'stopRumbleTest').mockResolvedValue()
+    vi.spyOn(controllerService, 'updateTriggerFollowRumble').mockImplementation(
+      async (command) => command,
+    )
+    const store = useControllerStore()
+    store.replaceDevices([device])
+    store.setSelectedDevice(device.deviceId)
+    store.monitorActive = true
+    const baseSnapshot: ControllerStateSnapshot = {
+      deviceId: device.deviceId,
+      sequence: 1,
+      timestampNs: 10,
+      buttons: {},
+      dpad: { up: false, down: false, left: false, right: false },
+      leftStick: { x: 0, y: 0 },
+      rightStick: { x: 0, y: 0 },
+      leftTrigger: 0,
+      rightTrigger: 0,
+    }
+    store.latestSnapshot = baseSnapshot
+    const wrapper = mount(VibrationTestView)
+
+    store.latestSnapshot = {
+      ...baseSnapshot,
+      sequence: 2,
+      dpad: { ...baseSnapshot.dpad, right: true },
+    }
+    await flushPromises()
+    expect(wrapper.find('.gamepad-focus').exists()).toBe(true)
+    expect(wrapper.text()).toContain('当前选择：')
+
+    store.latestSnapshot = {
+      ...baseSnapshot,
+      sequence: 3,
+    }
+    await flushPromises()
+    const collapseCard = wrapper
+      .findAll<HTMLElement>('.scene-card')
+      .find((card) => card.text().includes('爆炸坍塌'))
+    await collapseCard?.trigger('focusin')
+    expect(collapseCard?.classes()).toContain('gamepad-focus')
+    expect(collapseCard?.attributes('data-gamepad-control')).toBeDefined()
+
+    store.latestSnapshot = {
+      ...baseSnapshot,
+      sequence: 4,
+      buttons: { a: true },
+    }
+    await flushPromises()
+    expect(start).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('场景 · 爆炸坍塌')
+
+    store.latestSnapshot = {
+      ...baseSnapshot,
+      sequence: 5,
+      buttons: { b: true },
+    }
+    await flushPromises()
+    expect(stop).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('安全停止')
+
+    wrapper.unmount()
+  })
 })

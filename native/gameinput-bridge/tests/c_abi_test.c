@@ -4,6 +4,7 @@
 
 int main(void) {
     GibControllerState state = {0};
+    GibInputReportMetrics report_metrics = {0};
     GibRumbleCapabilities rumble = {false, false, false, false};
 
     if (gib_get_abi_version() != GIB_ABI_VERSION) {
@@ -17,6 +18,7 @@ int main(void) {
     }
 
     (void)state;
+    (void)report_metrics;
     (void)rumble;
     return EXIT_SUCCESS;
 }

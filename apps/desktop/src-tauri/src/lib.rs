@@ -11,8 +11,9 @@ pub mod vibration;
 use std::sync::Arc;
 
 use commands::{
-    get_backend_status, get_controller_snapshot, list_controllers, select_controller,
-    start_rumble_test, stop_rumble_test, update_trigger_follow_rumble, AppState,
+    get_backend_status, get_controller_snapshot_batch, list_controllers, report_frontend_error,
+    select_controller, start_native_report_monitor, start_rumble_test, stop_native_report_monitor,
+    stop_rumble_test, update_trigger_follow_rumble, AppState,
 };
 use controller::{ControllerBackend, NativeControllerBackend};
 use tauri::Manager;
@@ -41,6 +42,9 @@ pub fn run() -> tauri::Result<()> {
 
     tauri::Builder::default()
         .manage(state)
+        .on_page_load(|_window, payload| {
+            tracing::info!(url = %payload.url(), "webview page load");
+        })
         .on_window_event(|window, event| {
             if matches!(
                 event,
@@ -48,16 +52,19 @@ pub fn run() -> tauri::Result<()> {
                     | tauri::WindowEvent::CloseRequested { .. }
                     | tauri::WindowEvent::Destroyed
             ) {
-                window
-                    .state::<AppState>()
-                    .stop_active_rumble_best_effort("window lifecycle event");
+                let state = window.state::<AppState>();
+                state.stop_active_rumble_best_effort("window lifecycle event");
+                state.stop_native_report_monitor_best_effort("window lifecycle event");
             }
         })
         .invoke_handler(tauri::generate_handler![
             list_controllers,
             get_backend_status,
+            report_frontend_error,
             select_controller,
-            get_controller_snapshot,
+            get_controller_snapshot_batch,
+            start_native_report_monitor,
+            stop_native_report_monitor,
             start_rumble_test,
             update_trigger_follow_rumble,
             stop_rumble_test

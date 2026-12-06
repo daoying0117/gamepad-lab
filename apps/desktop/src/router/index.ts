@@ -20,13 +20,28 @@ const routes: RouteRecordRaw[] = [
     },
   },
   {
+    path: '/sticks',
+    name: 'stick-test',
+    component: () => import('@/views/StickTestView.vue'),
+    meta: {
+      title: '摇杆分析',
+      description: '左右摇杆实时轨迹、标准外圈与局部缩放检查',
+    },
+  },
+  {
     path: '/vibration',
     name: 'vibration-test',
     component: () => import('@/views/VibrationTestView.vue'),
     meta: {
       title: '震动测试',
-      description: '四路马达、扳机深度跟随与场景震动',
+      description: '手柄导航、四路马达、扳机深度跟随与场景震动',
     },
+  },
+  {
+    path: '/polling',
+    name: 'polling-test',
+    component: () => import('@/views/PollingTestView.vue'),
+    meta: { title: '回报率测试', description: '250–8000 Hz HID 输入回报率与报告间隔' },
   },
   {
     path: '/settings',

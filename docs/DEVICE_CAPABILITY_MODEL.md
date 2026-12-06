@@ -28,8 +28,11 @@ Gamepad 固定状态格式提供标准按键、D-pad、双摇杆和双扳机，�
 
 - GameInput 设备信息没有稳定的传输类型字段，因此 `connection_type` 保持
   `GibConnectionUnknown`。
-- 阶段 3 未实现 Windows Raw HID 通道，因此 `raw_hid_input` 和
-  `raw_hid_output` 均为 `false`。
+- raw_hid_input 表示原生回报率监视器已在这台设备的某个 HID 输入集合上启动读取线程。
+  它不是启动监视器的前提：GameInput 用 USB 路径标识 XInput 手柄，HID 集合由原生层按
+  设备容器 ID 查找，XInput 手柄也可能没有任何可读取的 HID 输入集合。该能力位在监视器
+  启动后才更新，实际采集是否仍在运行由 inputReportMetrics.active 表示。没有 HID 通道的
+  设备由 GameInput Reading 计数测量。raw_hid_output 仍为 false。
 - `simulated` 对 GameInput 设备固定为 `false`；应用不注册模拟输入后端。
 
 后续若厂商适配器或 Raw HID 层能提供可靠事实，应以新的后端类型和明确来源扩展，
