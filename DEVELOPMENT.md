@@ -51,10 +51,10 @@ cargo test
 ## 原生层
 
 阶段 3 的 C++17 C ABI 位于 `native/gameinput-bridge`。Rust 不持有 COM
-裸指针；句柄生命周期完全由 Bridge 管理。CMake 自动下载并校验固定版本 Microsoft.GameInput 3.4.265，也可用 GAMEINPUT_ROOT 指定已解压的 3.4+ SDK 以离线构建。
+裸指针；句柄生命周期完全由 Bridge 管理。CMake 自动下载并校验固定版本 Microsoft.GameInput 4.1.324，也可用 `GAMEINPUT_ROOT` 指定同版本的已解压 SDK 以离线构建。
 
-Cargo 的 `build.rs` 会自动构建与当前 Profile 对应的 Native DLL、链接导入库，
-并把 DLL 复制到 Rust 可执行文件目录。应用只创建 `NativeControllerBackend`；
+Cargo 的 `build.rs` 会构建与当前 Profile 对应的 Native DLL、链接导入库，
+并把桥接 DLL、GameInput 运行库和输入代理复制到桌面可执行文件目录。应用只创建 `NativeControllerBackend`；
 原生后端不可用时必须显示错误或空设备列表，禁止回退到生成数据。
 
 生产安装包使用 `pnpm tauri build` 构建；仅需要未安装的生产可执行文件时使用

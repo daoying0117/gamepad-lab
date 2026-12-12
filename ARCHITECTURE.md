@@ -53,7 +53,7 @@ Microsoft GameInput / Windows HID API
 
 ## C++ GameInput Bridge
 
-`native/gameinput-bridge` 使用 Microsoft.GameInput 3.4.265 NuGet 的 v3 头文件和 x64
+`native/gameinput-bridge` 使用 Microsoft.GameInput 4.1.324 NuGet 的 v3 头文件和 x64
 导入库构建。公开头文件只包含定宽整数、布尔值、固定容量 UTF-8 字符数组和
 Bridge 句柄，不暴露 C++ 类或 COM 指针。
 

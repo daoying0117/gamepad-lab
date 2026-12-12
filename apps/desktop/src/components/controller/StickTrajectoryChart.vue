@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 
+import ZoomControl from '@/components/common/ZoomControl.vue'
 import type { AxisPoint } from '@/types/controller'
 
 const props = withDefaults(
@@ -116,27 +117,15 @@ function handleWheel(event: WheelEvent): void {
         </p>
       </div>
 
-      <div class="zoom-control" aria-label="坐标系缩放">
-        <button
-          type="button"
-          :disabled="zoom <= minZoom"
-          aria-label="缩小坐标系"
-          @click="changeZoom(-zoomStep)"
-        >
-          −
-        </button>
-        <button type="button" class="zoom-control__value" aria-label="重置缩放" @click="resetZoom">
-          {{ zoomLabel }}
-        </button>
-        <button
-          type="button"
-          :disabled="zoom >= maxZoom"
-          aria-label="放大坐标系"
-          @click="changeZoom(zoomStep)"
-        >
-          +
-        </button>
-      </div>
+      <ZoomControl
+        :zoom="zoom"
+        :min-zoom="minZoom"
+        :max-zoom="maxZoom"
+        subject="坐标系"
+        @decrease="changeZoom(-zoomStep)"
+        @reset="resetZoom"
+        @increase="changeZoom(zoomStep)"
+      />
     </header>
 
     <div class="stick-chart__canvas" @wheel.prevent="handleWheel">
@@ -284,56 +273,6 @@ function handleWheel(event: WheelEvent): void {
   padding: 0 5px;
   color: var(--border-strong);
   font-style: normal;
-}
-
-.zoom-control {
-  display: grid;
-  height: 32px;
-  grid-template-columns: 31px 53px 31px;
-  overflow: hidden;
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  background: var(--panel-bg-secondary);
-}
-
-.zoom-control button {
-  display: grid;
-  min-width: 0;
-  cursor: pointer;
-  place-items: center;
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 15px;
-  transition:
-    color var(--transition-fast),
-    background var(--transition-fast);
-}
-
-.zoom-control button + button {
-  border-left: 1px solid var(--border-color);
-}
-
-.zoom-control button:hover:not(:disabled) {
-  background: var(--panel-hover);
-  color: var(--text-primary);
-}
-
-.zoom-control button:focus-visible {
-  position: relative;
-  z-index: 1;
-  box-shadow: inset 0 0 0 2px var(--focus-ring);
-}
-
-.zoom-control button:disabled {
-  cursor: default;
-  opacity: 0.35;
-}
-
-.zoom-control .zoom-control__value {
-  color: var(--text-primary);
-  font-family: 'SFMono-Regular', Consolas, monospace;
-  font-size: 9px;
-  font-weight: 700;
 }
 
 .stick-chart__canvas {

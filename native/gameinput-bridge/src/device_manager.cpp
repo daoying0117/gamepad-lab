@@ -85,10 +85,7 @@ bool BridgeManager::initialize() {
     }
 
     game_input_ = std::move(input);
-    game_input_->SetFocusPolicy(static_cast<GameInputFocusPolicy>(
-        static_cast<std::uint32_t>(GameInputEnableBackgroundInput) |
-        static_cast<std::uint32_t>(GameInputEnableBackgroundGuideButton) |
-        static_cast<std::uint32_t>(GameInputEnableBackgroundShareButton)));
+    game_input_->SetFocusPolicy(GameInputEnableBackgroundInput);
 
     const HRESULT device_callback_result = game_input_->RegisterDeviceCallback(
         nullptr,

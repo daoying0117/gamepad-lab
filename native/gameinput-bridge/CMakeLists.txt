@@ -13,46 +13,51 @@ endif()
 option(GIB_BUILD_TESTS "Build native GameInput Bridge tests" ON)
 set(GAMEINPUT_ROOT "" CACHE PATH "Path to an extracted Microsoft.GameInput NuGet package")
 
-# v2 has no RawDeviceReport API. Pin and checksum the official SDK.
+# Keep the v3 input ABI and use the app-local Windows runtime from the same SDK.
 if(NOT GAMEINPUT_ROOT AND DEFINED ENV{GAMEINPUT_ROOT})
     set(GAMEINPUT_ROOT "$ENV{GAMEINPUT_ROOT}")
 endif()
 if(NOT GAMEINPUT_ROOT)
-    set(_gib_sdk_version "3.4.265")
+    set(_gib_sdk_version "4.1.324")
     set(_gib_sdk_cache "${CMAKE_BINARY_DIR}/_deps/gameinput-${_gib_sdk_version}")
-    if(NOT EXISTS "${_gib_sdk_cache}/native/include/GameInput.h")
+    if(NOT EXISTS "${_gib_sdk_cache}/native/include/v3/GameInput.h"
+            OR NOT EXISTS "${_gib_sdk_cache}/native/bin/x64/GameInputRedist.dll"
+            OR NOT EXISTS "${_gib_sdk_cache}/native/bin/x64/GameInputRawInputProxy.exe"
+            OR NOT EXISTS "${_gib_sdk_cache}/native/lib/x64/GameInput.lib")
         file(MAKE_DIRECTORY "${_gib_sdk_cache}")
         set(_gib_sdk_archive "${CMAKE_BINARY_DIR}/_deps/gameinput-${_gib_sdk_version}.zip")
         file(DOWNLOAD
             "https://api.nuget.org/v3-flatcontainer/microsoft.gameinput/${_gib_sdk_version}/microsoft.gameinput.${_gib_sdk_version}.nupkg"
             "${_gib_sdk_archive}"
-            EXPECTED_HASH SHA256=568354c2d5a3ce498d3563e3ccddc721c8ef286f737b06884b3fb666bed2f64e
+            EXPECTED_HASH SHA256=0fc7c39e80b89610cb302b4891dad2864e0eacca8c20fe4ad4062d12735b8316
             TLS_VERIFY ON
             STATUS _gib_download_status)
         list(GET _gib_download_status 0 _gib_download_code)
         if(NOT _gib_download_code EQUAL 0)
-            message(FATAL_ERROR "GameInput SDK restore failed: ${_gib_download_status}. Set GAMEINPUT_ROOT to an extracted 3.4+ SDK for offline builds.")
+            message(FATAL_ERROR "GameInput SDK restore failed: ${_gib_download_status}. Set GAMEINPUT_ROOT to the extracted ${_gib_sdk_version} SDK for offline builds.")
         endif()
         file(ARCHIVE_EXTRACT INPUT "${_gib_sdk_archive}" DESTINATION "${_gib_sdk_cache}")
     endif()
     set(GAMEINPUT_ROOT "${_gib_sdk_cache}")
 endif()
 
-set(_gib_gameinput_header "${GAMEINPUT_ROOT}/native/include/GameInput.h")
+set(_gib_gameinput_header "${GAMEINPUT_ROOT}/native/include/v3/GameInput.h")
 set(_gib_gameinput_library "${GAMEINPUT_ROOT}/native/lib/x64/GameInput.lib")
-set(_gib_gameinput_redist "${GAMEINPUT_ROOT}/redist/GameInputRedist.msi")
+set(_gib_gameinput_runtime "${GAMEINPUT_ROOT}/native/bin/x64/GameInputRedist.dll")
+set(_gib_gameinput_proxy "${GAMEINPUT_ROOT}/native/bin/x64/GameInputRawInputProxy.exe")
 if(NOT EXISTS "${_gib_gameinput_header}"
         OR NOT EXISTS "${_gib_gameinput_library}"
-        OR NOT EXISTS "${_gib_gameinput_redist}")
+        OR NOT EXISTS "${_gib_gameinput_runtime}"
+        OR NOT EXISTS "${_gib_gameinput_proxy}")
     message(FATAL_ERROR
-        "Microsoft.GameInput NuGet package was not found. "
-        "Set GAMEINPUT_ROOT to the extracted package directory.")
+        "The Microsoft.GameInput SDK must contain the v3 header and app-local Windows x64 runtime. "
+        "Set GAMEINPUT_ROOT to the extracted 4.1.324 package directory.")
 endif()
 
 file(STRINGS "${_gib_gameinput_header}" _gib_api_version REGEX "^#define GAMEINPUT_API_VERSION 3$")
 file(STRINGS "${_gib_gameinput_header}" _gib_raw_report_api REGEX "DECLARE_INTERFACE_IID_.*IGameInputRawDeviceReport")
 if(NOT _gib_api_version OR NOT _gib_raw_report_api)
-    message(FATAL_ERROR "GameInput SDK 3.4 or newer is required for raw input report measurement.")
+    message(FATAL_ERROR "GameInput's v3 header with raw input report support is required.")
 endif()
 
 message(STATUS "Using Microsoft.GameInput from: ${GAMEINPUT_ROOT}")
@@ -98,11 +103,15 @@ target_link_libraries(gameinput_bridge PRIVATE gameinput_bridge_core)
 set_target_properties(gameinput_bridge PROPERTIES
     OUTPUT_NAME "gameinput_bridge"
     VERSION "${PROJECT_VERSION}")
-add_custom_command(TARGET gameinput_bridge POST_BUILD
+add_custom_target(gameinput_runtime
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:gameinput_bridge>"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-        "${_gib_gameinput_redist}"
-        "$<TARGET_FILE_DIR:gameinput_bridge>/GameInputRedist.msi"
-    COMMENT "Copying the Microsoft GameInput redistributable")
+        "${_gib_gameinput_runtime}"
+        "${_gib_gameinput_proxy}"
+        "$<TARGET_FILE_DIR:gameinput_bridge>"
+    COMMENT "Staging the app-local Microsoft GameInput runtime"
+    VERBATIM)
+add_dependencies(gameinput_bridge gameinput_runtime)
 
 if(MSVC)
     foreach(_gib_target gameinput_bridge_core gameinput_bridge)
@@ -159,4 +168,5 @@ install(TARGETS gameinput_bridge
     RUNTIME DESTINATION bin
     LIBRARY DESTINATION lib
     ARCHIVE DESTINATION lib)
+install(FILES "${_gib_gameinput_runtime}" "${_gib_gameinput_proxy}" DESTINATION bin)
 install(FILES include/gameinput_bridge.h DESTINATION include)

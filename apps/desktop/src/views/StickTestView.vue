@@ -1,20 +1,28 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 
 import NavIcon from '@/components/common/NavIcon.vue'
 import StatusBadge from '@/components/common/StatusBadge.vue'
+import StickAxisChart from '@/components/controller/StickAxisChart.vue'
 import StickTrajectoryChart from '@/components/controller/StickTrajectoryChart.vue'
 import { useControllerStore } from '@/stores/controller'
-import type { AxisPoint, StickSample } from '@/types/controller'
+import type { AxisPoint, StickAxisHistoryPoint, StickSample } from '@/types/controller'
 
 type TrajectoryMode = 'scatter' | 'line'
 type StickSide = 'left' | 'right'
 
 const maxVisibleSamples = 1_800
 const controllerStore = useControllerStore()
-const { selectedDevice, latestSnapshot, latestStickSamples, monitorActive, errorMessage } =
-  storeToRefs(controllerStore)
+const {
+  selectedDevice,
+  selectedDeviceId,
+  latestSnapshot,
+  latestStickSamples,
+  latestCapturedAtNs,
+  monitorActive,
+  errorMessage,
+} = storeToRefs(controllerStore)
 
 const trajectoryMode = ref<TrajectoryMode>('line')
 const recording = ref(true)
@@ -23,6 +31,8 @@ const leftZoom = ref(1)
 const rightZoom = ref(1)
 const leftPoints = ref<AxisPoint[]>([])
 const rightPoints = ref<AxisPoint[]>([])
+const axisHistory = shallowRef<StickAxisHistoryPoint[]>([])
+const axisEndNs = ref<number | null>(null)
 
 const currentLeft = computed(() => latestSnapshot.value?.leftStick ?? null)
 const currentRight = computed(() => latestSnapshot.value?.rightStick ?? null)
@@ -34,15 +44,13 @@ function isValidPoint(point: AxisPoint): boolean {
   return Number.isFinite(point.x) && Number.isFinite(point.y)
 }
 
-function mergeSampleWindow(target: AxisPoint[], samples: AxisPoint[]): AxisPoint[] {
+function mergeSampleWindow<T>(target: T[], samples: T[]): T[] {
   if (samples.length === 0) {
     return target
   }
 
-  const nextPoints = target.concat(samples)
-  return nextPoints.length > maxVisibleSamples
-    ? nextPoints.slice(nextPoints.length - maxVisibleSamples)
-    : nextPoints
+  const next = target.concat(samples)
+  return next.length > maxVisibleSamples ? next.slice(-maxVisibleSamples) : next
 }
 
 function appendStickSampleBatch(samples: StickSample[]): void {
@@ -59,15 +67,49 @@ function appendStickSampleBatch(samples: StickSample[]): void {
 
   leftPoints.value = mergeSampleWindow(leftPoints.value, leftBatch)
   rightPoints.value = mergeSampleWindow(rightPoints.value, rightBatch)
+  // A batch can still contain native readings from before a clear or resume.
+  const lastTimestampNs = axisHistory.value.at(-1)?.timestampNs ?? -Infinity
+  const readings = samples
+    .filter((sample) => sample.timestampNs >= lastTimestampNs)
+    .map((axes): StickAxisHistoryPoint => ({ timestampNs: axes.timestampNs, kind: 'reading', axes }))
+  axisHistory.value = mergeSampleWindow(axisHistory.value, readings)
 }
 
 function clearTrajectory(): void {
   leftPoints.value = []
   rightPoints.value = []
+  axisHistory.value = []
+  axisEndNs.value = null
+}
+
+function startAxisSegment(timestampNs: number): void {
+  const axes = latestSnapshot.value
+  if (axes === null || axes.deviceId !== selectedDeviceId.value) return
+
+  const points: StickAxisHistoryPoint[] = []
+  if (axisEndNs.value !== null && axisHistory.value.length > 0) {
+    points.push({ timestampNs: axisEndNs.value, kind: 'pause' })
+  }
+  points.push({ timestampNs, kind: 'snapshot', axes })
+  axisHistory.value = mergeSampleWindow(axisHistory.value, points)
+}
+
+function restartAxisRecording(): void {
+  const capturedAt = latestCapturedAtNs.value
+  if (recording.value && capturedAt !== null) {
+    startAxisSegment(capturedAt)
+    axisEndNs.value = capturedAt
+  }
+}
+
+function clearRecording(): void {
+  clearTrajectory()
+  restartAxisRecording()
 }
 
 function toggleRecording(): void {
   recording.value = !recording.value
+  restartAxisRecording()
 }
 
 function updateZoom(side: StickSide, value: number): void {
@@ -96,13 +138,19 @@ watch(
   { immediate: true },
 )
 
+watch(selectedDeviceId, clearTrajectory, { flush: 'sync' })
+
 watch(
-  () => selectedDevice.value?.deviceId,
-  (deviceId, previousDeviceId) => {
-    if (previousDeviceId !== undefined && deviceId !== previousDeviceId) {
-      clearTrajectory()
+  latestCapturedAtNs,
+  (capturedAt) => {
+    if (!recording.value || capturedAt === null) return
+
+    if (axisHistory.value.length === 0 && latestSnapshot.value !== null) {
+      startAxisSegment(latestSnapshot.value.timestampNs)
     }
+    axisEndNs.value = capturedAt
   },
+  { immediate: true },
 )
 
 watch(syncZoom, (enabled) => {
@@ -163,7 +211,7 @@ watch(syncZoom, (enabled) => {
         <button type="button" class="button button--secondary" @click="toggleRecording">
           {{ recording ? '暂停记录' : '继续记录' }}
         </button>
-        <button type="button" class="button button--secondary" @click="clearTrajectory">
+        <button type="button" class="button button--secondary" @click="clearRecording">
           清空轨迹
         </button>
       </div>
@@ -199,6 +247,8 @@ watch(syncZoom, (enabled) => {
       </p>
       <span>最多保留最近 {{ maxVisibleSamples }} 个样本</span>
     </section>
+
+    <StickAxisChart :history="axisHistory" :end-ns="axisEndNs" :recording="recording" />
   </div>
 </template>
 

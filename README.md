@@ -89,7 +89,7 @@ cmake --build native/gameinput-bridge/build --config Release --parallel
 ctest --test-dir native/gameinput-bridge/build -C Release --output-on-failure
 ```
 
-桥接层自动还原 Microsoft.GameInput 3.4.265 SDK，原始报告需要相应运行库（安装包附带），详细说明见
+桥接层自动还原 Microsoft.GameInput 4.1.324 SDK。开发版和安装版均从应用目录加载内置运行库，详细说明见
 [`native/gameinput-bridge/README.md`](./native/gameinput-bridge/README.md)。
 
 连接真实手柄后进入“输入测试”，可以查看 GameInput 提供的标准按键、D-pad、

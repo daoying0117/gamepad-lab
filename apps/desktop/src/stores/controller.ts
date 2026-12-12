@@ -44,6 +44,7 @@ export const useControllerStore = defineStore('controller', () => {
   const selectedDeviceId = ref<string | null>(null)
   const latestSnapshot = ref<ControllerStateSnapshot | null>(null)
   const latestStickSamples = ref<StickSample[]>([])
+  const latestCapturedAtNs = ref<number | null>(null)
   const inputReportMetrics = ref<InputReportMetrics>(emptyInputReportMetrics())
   const stateUpdateMetrics = ref<InputReportMetrics>(
     emptyInputReportMetrics('gameInputState'),
@@ -94,6 +95,7 @@ export const useControllerStore = defineStore('controller', () => {
         : null
     latestSnapshot.value = null
     latestStickSamples.value = []
+    latestCapturedAtNs.value = null
     inputReportMetrics.value = emptyInputReportMetrics()
     stateUpdateMetrics.value = stateUpdateMetricsAccumulator.reset()
     if (selectionChanged) {
@@ -138,6 +140,7 @@ export const useControllerStore = defineStore('controller', () => {
         if (batch.stickSamples.length > 0) {
           latestStickSamples.value = batch.stickSamples
         }
+        latestCapturedAtNs.value = batch.capturedAtNs
         errorMessage.value = null
       }
     } catch (error: unknown) {
@@ -153,6 +156,7 @@ export const useControllerStore = defineStore('controller', () => {
   function stopMonitoring(): void {
     monitorGeneration += 1
     monitorActive.value = false
+    latestCapturedAtNs.value = null
     inputReportMetrics.value = emptyInputReportMetrics()
     if (monitorHandle !== null) {
       window.clearInterval(monitorHandle)
@@ -306,6 +310,7 @@ export const useControllerStore = defineStore('controller', () => {
     selectedDevice,
     latestSnapshot,
     latestStickSamples,
+    latestCapturedAtNs,
     inputReportMetrics,
     stateUpdateMetrics,
     backendStatus,

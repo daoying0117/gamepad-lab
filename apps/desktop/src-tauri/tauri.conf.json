@@ -37,7 +37,8 @@
     "shortDescription": "Windows controller diagnostics",
     "resources": {
       "target/release/gameinput_bridge.dll": "",
-      "target/release/GameInputRedist.msi": "dependencies/GameInputRedist.msi"
+      "target/release/GameInputRedist.dll": "",
+      "target/release/GameInputRawInputProxy.exe": ""
     },
     "windows": {
       "webviewInstallMode": {
@@ -49,8 +50,7 @@
         "languages": ["SimpChinese", "English"],
         "displayLanguageSelector": false,
         "installerIcon": "icons/icon.ico",
-        "compression": "lzma",
-        "installerHooks": "installer-hooks.nsh"
+        "compression": "lzma"
       }
     }
   }

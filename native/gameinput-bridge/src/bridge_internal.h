@@ -2,7 +2,7 @@
 
 #include "gameinput_bridge.h"
 
-#include <GameInput.h>
+#include <v3/GameInput.h>
 #include <wrl/client.h>
 
 #include <array>
@@ -19,7 +19,7 @@
 
 namespace gamepad_lab::native {
 
-// Microsoft.GameInput 3.x keeps its ABI in a versioned namespace. Contain that
+// Microsoft.GameInput keeps the v3 ABI in a versioned namespace. Contain that
 // SDK detail here so the bridge's public C ABI remains version-independent.
 using namespace ::GameInput::v3;
 

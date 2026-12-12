@@ -1,7 +1,6 @@
 #include "bridge_internal.h"
 #include "gameinput_bridge.h"
 
-#include <GameInput.h>
 
 #include <atomic>
 #include <chrono>

@@ -61,6 +61,14 @@ export interface StickSample {
   rightStick: AxisPoint
 }
 
+export type StickAxisHistoryPoint =
+  | {
+      timestampNs: number
+      kind: 'reading' | 'snapshot'
+      axes: Pick<StickSample, 'leftStick' | 'rightStick'>
+    }
+  | { timestampNs: number; kind: 'pause' }
+
 export interface ControllerSnapshotBatch {
   deviceId: string
   latest: ControllerStateSnapshot | null

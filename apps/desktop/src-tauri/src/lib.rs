@@ -45,17 +45,18 @@ pub fn run() -> tauri::Result<()> {
         .on_page_load(|_window, payload| {
             tracing::info!(url = %payload.url(), "webview page load");
         })
-        .on_window_event(|window, event| {
-            if matches!(
-                event,
-                tauri::WindowEvent::Focused(false)
-                    | tauri::WindowEvent::CloseRequested { .. }
-                    | tauri::WindowEvent::Destroyed
-            ) {
-                let state = window.state::<AppState>();
-                state.stop_active_rumble_best_effort("window lifecycle event");
-                state.stop_native_report_monitor_best_effort("window lifecycle event");
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::Focused(false) => {
+                window
+                    .state::<AppState>()
+                    .stop_active_rumble_best_effort("window lost focus");
             }
+            tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed => {
+                let state = window.state::<AppState>();
+                state.stop_active_rumble_best_effort("window closing");
+                state.stop_native_report_monitor_best_effort("window closing");
+            }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             list_controllers,

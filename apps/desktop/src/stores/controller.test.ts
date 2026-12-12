@@ -144,11 +144,13 @@ describe('controller store', () => {
     store.monitorActive = true
     const request = vi
       .spyOn(controllerService, 'getControllerSnapshotBatch')
-      .mockResolvedValue(nativeBatch)
+      .mockResolvedValue({ ...nativeBatch, capturedAtNs: 500 })
     await store.refreshSnapshot()
     expect(store.inputReportMetrics.reportRateHz).toBeNull()
     expect(store.inputReportMetrics.source).toBe('unavailable')
     expect(store.errorMessage).toBeNull()
+    expect(store.latestCapturedAtNs).toBe(500)
+    expect(store.latestStickSamples).toEqual([])
 
     request.mockRejectedValueOnce(new Error('device disconnected'))
     await store.refreshSnapshot()

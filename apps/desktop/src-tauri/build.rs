@@ -4,6 +4,14 @@ use std::{
     process::Command,
 };
 
+use serde_json::{json, Value};
+
+const NATIVE_BINARIES: [&str; 3] = [
+    "gameinput_bridge.dll",
+    "GameInputRedist.dll",
+    "GameInputRawInputProxy.exe",
+];
+
 fn command_works(program: &Path) -> bool {
     Command::new(program)
         .arg("--version")
@@ -88,28 +96,7 @@ fn emit_rerun_if_changed(path: &Path) {
     }
 }
 
-struct NativeBuildArtifacts {
-    bridge_dll: PathBuf,
-    gameinput_redist: PathBuf,
-    target_profile_dir: PathBuf,
-}
-
-impl NativeBuildArtifacts {
-    fn stage(&self) {
-        fs::copy(
-            &self.bridge_dll,
-            self.target_profile_dir.join("gameinput_bridge.dll"),
-        )
-        .expect("GameInput Bridge DLL must be copied beside the Rust executable");
-        fs::copy(
-            &self.gameinput_redist,
-            self.target_profile_dir.join("GameInputRedist.msi"),
-        )
-        .expect("GameInput redistributable must be copied into the bundle staging directory");
-    }
-}
-
-fn build_gameinput_bridge() -> NativeBuildArtifacts {
+fn build_gameinput_bridge() {
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     assert_eq!(
         target_os, "windows",
@@ -120,8 +107,8 @@ fn build_gameinput_bridge() -> NativeBuildArtifacts {
         env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR must be available"),
     );
     let workspace_root = manifest_dir
-        .join("../../..")
-        .canonicalize()
+        .ancestors()
+        .nth(3)
         .expect("workspace root must exist");
     let native_source = workspace_root.join("native").join("gameinput-bridge");
     let native_build = native_source.join("build");
@@ -132,17 +119,15 @@ fn build_gameinput_bridge() -> NativeBuildArtifacts {
         "Debug"
     };
 
-    if !native_build.join("CMakeCache.txt").exists() {
-        run(
-            Command::new(&cmake)
-                .arg("-S")
-                .arg(&native_source)
-                .arg("-B")
-                .arg(&native_build)
-                .args(["-A", "x64", "-DGIB_BUILD_TESTS=OFF"]),
-            "GameInput Bridge configuration",
-        );
-    }
+    run(
+        Command::new(&cmake)
+            .arg("-S")
+            .arg(&native_source)
+            .arg("-B")
+            .arg(&native_build)
+            .args(["-A", "x64", "-DGIB_BUILD_TESTS=OFF"]),
+        "GameInput Bridge configuration",
+    );
 
     run(
         Command::new(&cmake)
@@ -159,30 +144,17 @@ fn build_gameinput_bridge() -> NativeBuildArtifacts {
     );
 
     let native_output = native_build.join(configuration);
-    let import_library = native_output.join("gameinput_bridge.lib");
-    let bridge_dll = native_output.join("gameinput_bridge.dll");
-    let gameinput_redist = native_output.join("GameInputRedist.msi");
-    assert!(
-        import_library.is_file() && bridge_dll.is_file() && gameinput_redist.is_file(),
-        "GameInput Bridge artifacts were not produced in {}",
-        native_output.display()
-    );
-
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR must be available"));
-    // OUT_DIR sits under <target>/<profile>/build/<crate>-<hash>/out. Locate
-    // the profile directory by its `deps` sibling instead of a fixed ancestor
-    // count, which varies with Cargo versions and target triples.
+    // Cargo uses the profile's build directory for both layouts of OUT_DIR.
     let target_profile_dir = out_dir
         .ancestors()
-        .find(|candidate| candidate.join("deps").is_dir())
-        .expect("Cargo target profile directory must exist")
-        .to_path_buf();
-    let artifacts = NativeBuildArtifacts {
-        bridge_dll,
-        gameinput_redist,
-        target_profile_dir: target_profile_dir.to_path_buf(),
-    };
-    artifacts.stage();
+        .find(|dir| dir.file_name().is_some_and(|name| name == "build"))
+        .and_then(Path::parent)
+        .expect("Cargo target profile directory must exist");
+    for name in NATIVE_BINARIES {
+        fs::copy(native_output.join(name), target_profile_dir.join(name))
+            .unwrap_or_else(|error| panic!("Could not stage {name} beside Gamepad Lab: {error}"));
+    }
 
     println!("cargo:rustc-link-search=native={}", native_output.display());
     println!("cargo:rustc-link-lib=dylib=gameinput_bridge");
@@ -191,14 +163,26 @@ fn build_gameinput_bridge() -> NativeBuildArtifacts {
     emit_rerun_if_changed(&native_source.join("CMakeLists.txt"));
     println!("cargo:rerun-if-env-changed=CMAKE");
     println!("cargo:rerun-if-env-changed=GAMEINPUT_ROOT");
-    artifacts
 }
 
 fn main() {
-    let native_artifacts = build_gameinput_bridge();
+    build_gameinput_bridge();
+    // Cargo already stages these files for its current profile. Leave the
+    // release paths in tauri.conf.json for the separate Tauri bundler process.
+    let mut config: Value = env::var("TAURI_CONFIG")
+        .map(|value| serde_json::from_str(&value).expect("TAURI_CONFIG must be valid JSON"))
+        .unwrap_or_else(|_| json!({}));
+    let resources = &mut config["bundle"]["resources"];
+    if resources.is_null() {
+        *resources = json!({});
+    }
+    if let Some(resources) = resources.as_object_mut() {
+        for name in NATIVE_BINARIES {
+            resources
+                .entry(format!("target/release/{name}"))
+                .or_insert(Value::Null);
+        }
+    }
+    env::set_var("TAURI_CONFIG", config.to_string());
     tauri_build::build();
-    // Tauri stages configured resources for every Cargo profile. Restage the
-    // freshly built profile-specific DLL afterward so a stale release resource
-    // can never overwrite the Debug bridge used by tests and development.
-    native_artifacts.stage();
 }

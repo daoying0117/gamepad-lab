@@ -1,12 +1,12 @@
 # GameInput Bridge
 
-阶段 3 的 Windows x64 C++17 原生桥接层。它通过 Microsoft GameInput 3.4+
+阶段 3 的 Windows x64 C++17 原生桥接层。它通过 Microsoft GameInput v3 API
 读取标准手柄状态，并向 Rust 等调用方暴露不含 COM 类型的稳定 C ABI。
 
 ## 已实现
 
 - 单例 GameInput 初始化与阻塞式初始设备枚举
-- 设备连接/断开和 Guide/Share 系统按键回调
+- 设备连接/断开回调
 - Bridge 自有的单调设备句柄；设备断开后旧句柄立即失效
 - 标准按键、D-pad、双摇杆和双扳机状态读取
 - 8,192 条有界环形缓冲；溢出时保留最新样本
@@ -26,10 +26,11 @@
 - Windows 10 19H1+ x64
 - Visual Studio 2022/2026 C++ Build Tools 与 Windows SDK
 - CMake 3.25+
-- 可访问官方 NuGet（首次下载）或已解压的 Microsoft.GameInput 3.4+ SDK
-- 已安装 Microsoft GameInput Runtime/Redistributable
+- 可访问官方 NuGet（首次下载）或已解压的 Microsoft.GameInput 4.1.324 SDK
 
-CMake 自动下载并校验 Microsoft.GameInput 3.4.265 到构建目录。离线构建可通过 GAMEINPUT_ROOT 指定已解压的 3.4+ SDK；运行原始报告功能需要相应运行库，安装包已附带。
+CMake 自动下载并校验 Microsoft.GameInput 4.1.324。离线构建可通过 `GAMEINPUT_ROOT` 指定同版本的已解压 SDK。
+
+开发版和安装版都将 `GameInputRedist.dll` 与 `GameInputRawInputProxy.exe` 放在桌面可执行文件旁，由微软加载器从应用目录发现。安装包无需执行 GameInput MSI 或添加全局 DLL 搜索路径。微软加载器可能委托给系统中版本更高的运行库；私有部署下，失焦后的 GameInput 输入取决于设备，v3 的 Guide/Share 系统按键回调也不可用。[微软私有部署说明](https://learn.microsoft.com/en-us/gaming/gdk/docs/features/common/input/overviews/input-agility-redistributable)
 
 ```powershell
 cmake -S native/gameinput-bridge `
@@ -40,7 +41,7 @@ cmake --build native/gameinput-bridge/build --config Release --parallel
 ctest --test-dir native/gameinput-bridge/build -C Release --output-on-failure
 ```
 
-安装 DLL、导入库和公开头文件：
+安装桥接层、私有运行库、导入库和公开头文件：
 
 ```powershell
 cmake --install native/gameinput-bridge/build `
